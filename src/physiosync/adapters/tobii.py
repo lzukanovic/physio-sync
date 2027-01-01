@@ -328,7 +328,9 @@ class TobiiAdapter:
         self._arrival.setdefault(IMU, time.monotonic())
         self._spawn(self._watch())
         self._spawn(self._send_events())
-        return StreamEpochs({s.id: None for s in self.streams})
+        # In the manifest from now on: after a crash it is the only link to the SD recording.
+        info = {"recording_uuid": self._recording}
+        return StreamEpochs({s.id: None for s in self.streams}, info=info)
 
     def _start_recorder(self) -> None:
         ip = self._ip
@@ -527,8 +529,6 @@ class TobiiAdapter:
             self._anomaly(CLOCK, "clock_events_missing", detail, missing)
 
     async def _stop_recorder(self) -> None:
-        self._info["recording_uuid"] = self._recording
-
         async def call(timeout, f, *args):
             # Safe here, unlike in g3pylib: giving up leaves a thread to its own socket timeout.
             return await asyncio.wait_for(asyncio.to_thread(f, *args), timeout)

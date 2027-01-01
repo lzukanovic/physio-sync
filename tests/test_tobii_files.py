@@ -2,6 +2,8 @@
 
 import gzip
 import json
+import os
+import time
 
 import pytest
 
@@ -9,7 +11,7 @@ from physiosync.adapters import tobii_files
 from physiosync.adapters.tobii import CLOCK, GAZE, IMU, MAG
 from physiosync.adapters.tobii_files import compare, fetch_recording
 from physiosync.capture.writer import raw_path
-from physiosync.store.manifest import Manifest, StreamInfo, write_manifest
+from physiosync.store.manifest import Manifest, StreamInfo, read_manifest, write_manifest
 
 CHANNELS = {GAZE: ["gaze2d_x", "gaze2d_y"], IMU: ["accel_x"], MAG: ["mag_x"], CLOCK: []}
 
@@ -70,6 +72,7 @@ def take(tmp_path, monkeypatch):
         uuid="t",
         app_version="0",
         created_utc=0.0,
+        stopped_utc=1.0,
         reference_stream=GAZE,
         streams={sid: StreamInfo(channels=c) for sid, c in CHANNELS.items()},
         device_info={"tobii": {"host": "g", "recording_uuid": "rec-1"}},
@@ -110,3 +113,54 @@ def test_only_this_takes_own_recording_is_stopped(take, running, stops):
     state["uuid"] = running
     fetch_recording(path)
     assert state["stopped"] == stops
+
+
+def _crash(path, age):
+    """As after kill -9: no end in the manifest, and a live file cut off inside its last line."""
+    m = read_manifest(path / "manifest.json")
+    m.stopped_utc = None
+    write_manifest(path / "manifest.json", m)
+    gaze = raw_path(path / "raw", GAZE)
+    text = gzip.decompress(gaze.read_bytes())
+    with gzip.open(gaze, "wb") as f:
+        f.write(text[:-10])
+        f.flush()
+        readable = gaze.stat().st_size
+    os.truncate(gaze, readable)
+    for f in (path / "raw").iterdir():
+        os.utime(f, (time.time() - age,) * 2)
+
+
+def test_crashed_take_is_stopped_downloaded_and_compared(take):
+    path, state = take
+    _crash(path, age=60)
+    state["uuid"] = "rec-1"
+    fetch_recording(path)
+    assert state["stopped"] == 1
+    r = compare(path)
+    assert r["cut_off"] == [GAZE]
+    assert {k: r["streams"][GAZE][k] for k in ("live", "matched", "after", "missing")} == {
+        "live": 69, "matched": 69, "after": 11, "missing": 10,
+    }  # fmt: skip
+
+
+def test_take_that_may_still_be_running_is_left_alone(take):
+    path, state = take
+    _crash(path, age=0)
+    state["uuid"] = "rec-1"
+    with pytest.raises(OSError, match="may still be recording"):
+        fetch_recording(path)
+    assert state["stopped"] == 0
+
+
+@pytest.mark.parametrize("damage", [b"", b"\x00" * 5000, b"\xff" * 5000])
+def test_unreadable_end_of_a_live_file_keeps_what_comes_before(tmp_path, damage):
+    rows = [{"i": i, "x": i * 0.123} for i in range(5000)]
+    path = tmp_path / "x.gz"
+    with gzip.open(path, "wb") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows).encode())
+        f.flush()
+        size = path.stat().st_size
+    path.write_bytes(path.read_bytes()[:size] + damage)
+    read, complete = tobii_files._live_lines(path)
+    assert not complete and read == rows[: len(read)] and len(read) > 4500

@@ -122,7 +122,9 @@ class SessionManager:
                     for sid, epoch in epochs.epochs.items():
                         self.manifest.streams[sid].epoch_utc = epoch
                         self.manifest.streams[sid].epoch_method = epochs.methods.get(sid)
-                self._write()
+                    if epochs.info:
+                        self.manifest.device_info.setdefault(a.id, {}).update(epochs.info)
+                    self._write()  # per adapter: the next one can take a minute to connect
             except BaseException:
                 await self._discard()
                 raise

@@ -9,6 +9,8 @@ import gzip
 import json
 import math
 import os
+import time
+import zlib
 from bisect import bisect_left
 from pathlib import Path
 from statistics import median
@@ -28,6 +30,7 @@ from physiosync.capture.writer import raw_path
 from physiosync.store.manifest import read_manifest
 
 MATCH_S = 0.002  # samples are at least 8 ms apart, and the files round to a microsecond
+STILL_WRITING_S = 10.0  # a running take writes to disk every second
 
 
 def fetch_recording(take: Path) -> Path:
@@ -36,7 +39,15 @@ def fetch_recording(take: Path) -> Path:
     Safe to repeat: complete files are kept, a partial one is never left under its real name.
     Skips the scene video. Raises OSError with a message for the operator.
     """
-    info = read_manifest(take / "manifest.json").device_info.get("tobii", {})
+    manifest = read_manifest(take / "manifest.json")
+    if manifest.stopped_utc is None:  # crashed, or still running: then it must not be stopped
+        age = time.time() - max(f.stat().st_mtime for f in (take / "raw").iterdir())
+        if age < STILL_WRITING_S:
+            raise OSError(
+                "this take was written to a moment ago and may still be recording. If the app "
+                f"crashed, wait {STILL_WRITING_S:.0f} s and try again"
+            )
+    info = manifest.device_info.get("tobii", {})
     uuid = info.get("recording_uuid")
     if not uuid:
         raise OSError("this take has no recording on the glasses")
@@ -76,6 +87,30 @@ def _lines(path: Path) -> list[dict]:
         return [json.loads(line) for line in f]
 
 
+def _live_lines(path: Path) -> tuple[list[dict], bool]:
+    """Rows of a live capture file, and whether it is complete. After a crash of the app it has no
+    proper ending; everything up to the first unreadable byte or line is used."""
+    d, text, data = zlib.decompressobj(wbits=31), b"", path.read_bytes()
+    try:
+        for i in range(0, len(data), 1024):  # in pieces: an error loses only its own piece
+            text += d.decompress(data[i : i + 1024])
+    except zlib.error:
+        return _rows(text)[0], False
+    rows, clean = _rows(text)
+    return rows, clean and d.eof
+
+
+def _rows(text: bytes) -> tuple[list[dict], bool]:
+    *lines, rest = text.split(b"\n")
+    rows = []
+    for line in lines:
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            return rows, False
+    return rows, not rest
+
+
 def _same(a, b) -> bool:
     if a is None or b is None:
         return a is b
@@ -88,6 +123,7 @@ def compare(take: Path) -> dict:
     The time events, present on both sides, give the shift from each live segment to the SD
     recording's time. ``missing`` counts SD samples between the first and last live one that never
     arrived. ``after`` counts those recorded after the last live one: the live stream runs late.
+    ``cut_off`` names the live files without a proper ending, left by a crash.
     """
     dev = take / "tobii_device"
     meta = json.loads((dev / "recording.g3").read_bytes())
@@ -95,13 +131,15 @@ def compare(take: Path) -> dict:
     def files(kind):
         return _lines(dev / Path(meta[kind]["file"]).name)
 
+    live_files = {sid: _live_lines(raw_path(take / "raw", sid)) for sid in (GAZE, IMU, MAG, CLOCK)}
+
     sent = {}  # (n, host time) identifies an event; another program may send the same tag
     for e in files("events"):
         data = e["data"]
         if e["type"] == "event" and data.get("tag") == "host-clock":
             sent.setdefault(data["object"].get("n"), []).append((data["object"], e["timestamp"]))
     shifts: dict[int, list[float]] = {}
-    for row in _lines(raw_path(take / "raw", CLOCK)):
+    for row in live_files[CLOCK][0]:
         for obj, t in sent.get(row["n"], ()):
             if row["host_before"] is not None and abs(obj["host"] - row["host_before"]) < 5:
                 shifts.setdefault(row["segment"], []).append(t - row["device_ts"])
@@ -118,7 +156,7 @@ def compare(take: Path) -> dict:
     channels = {k: s.channels for k, s in read_manifest(take / "manifest.json").streams.items()}
     for sid, reference in sd.items():
         times = [t for t, _ in reference]
-        live = _lines(raw_path(take / "raw", sid))
+        live = live_files[sid][0]
         r = {"live": len(live), "sd": len(times), "unplaced": 0, "not_on_sd": 0, "different": 0}
         matched = set()
         for row in live:
@@ -145,4 +183,5 @@ def compare(take: Path) -> dict:
             for seg, v in shifts.items()
         },
         "streams": streams,
+        "cut_off": [sid for sid, (_, complete) in live_files.items() if not complete],
     }

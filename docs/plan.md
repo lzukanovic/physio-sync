@@ -51,6 +51,9 @@ and IMU, storing `device_ts` and `local_ts`. NTP check and warning tag.
 `system.time` at start and stop. `recorder!start`/`stop` on the device. WebRTC
 live preview. Calibration workflow.
 
+Built in Task 02b except discovery, the WebRTC preview and the calibration screen, which
+remain to be done.
+
 **2c — SCANeR.** Post-hoc log import first. Blocked on specifics from the lab;
 does not block any other phase.
 
@@ -119,7 +122,8 @@ needed for it is already in place by then.
 ## Phase 6 — Hardening
 
 30-minute unattended run. Bluetooth disconnect and reconnect. Periodic flush so a
-crash costs seconds, not the take. Disk space guard. Windows specifics: disable
+crash costs seconds, not the take. Finalise the manifest of a take left open by a crash
+(ADR 0019). Disk space guard. Windows specifics: disable
 sleep and USB selective suspend. Packaging and the lab install procedure.
 
 ---
@@ -133,13 +137,10 @@ sleep and USB selective suspend. Packaging and the lab install procedure.
 - SCANeR: what its log's timestamp column is, and whether a REST extension exists.
 - Whether the PLUX SDK unwraps a 4-bit `nSeq` internally, which would hide losses of
   exact multiples of 16. `nSeq` as delivered does not wrap (`docs/adapters.md`).
-- Whether Tobii device clock and host clock agree on the length of a second over
-  a long capture — decides whether the epoch is a constant or a linear fit.
-  Requires one 10-minute capture.
 - **Host wall-clock corrections during a take.** `arrival_ts`, `local_ts` and
   `t_start` come from `time.time()`, which NTP may step or slew mid-recording. A
-  step would bias the Tobii epoch (`min(local_ts − device_ts)` picks one side of
-  it) and the `system.time` drift measurement, which uses the host as its ruler.
+  step would shift the Tobii time events after it (ADR 0018) and the `system.time`
+  drift measurement, which uses the host as its ruler.
   BITalino `t` is exposed only through `t_start`. Nothing currently detects this.
   Cheapest detection: record `time.time() − time.monotonic()` at start and stop
   (manifest, flag in the quality report above a threshold); sampling it

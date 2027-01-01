@@ -151,6 +151,8 @@ def device_files(take) -> bool:
         print(f"Try again: python -m physiosync.devcheck tobii-files --take {take.name}")
         return False
     result = compare(take)
+    if result["cut_off"]:
+        print(f"  live files without a proper ending, read as far as possible: {result['cut_off']}")
     for seg, s in result["shift"].items():
         print(
             f"  segment {seg}: SD time = device_ts + {s['shift_s']:.6f} s, "

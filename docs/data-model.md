@@ -69,7 +69,7 @@ is kept, not deleted — it is the evidence trail for the evaluation chapter.
 index over `takes/` (ADR 0011).** A take directory stays valid when copied between
 machines, and importing an existing take is a directory scan.
 
-Written by the session manager at create, after the adapters start, and at stop;
+Written by the session manager at create, after each adapter starts, and at stop;
 the post-stop job later fills what only it can derive (Tobii epoch, `coverage_utc`
 for Tobii, `usable_window`). `stopped_utc` still null means the take is recording
 or crashed.
@@ -148,8 +148,8 @@ take. Flagged in the quality report above a threshold (Phase 3).
 
 `usable_window` is the intersection of all streams' `coverage_utc`.
 
-`device_info` is what each adapter reported when probed and at stop (e.g. the UUID of the
-recording on the glasses), keyed by adapter id.
+`device_info` is what each adapter reported when probed, once started (e.g. the UUID of the
+recording on the glasses) and at stop, keyed by adapter id.
 `anomalies` is what the adapters observed and did not correct, filled at stop
 (ADR 0016; kinds in `docs/adapters.md`). `warnings` are tags about the take itself.
 

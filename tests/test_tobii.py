@@ -3,15 +3,23 @@
 import asyncio
 import base64
 import hashlib
+import json
+import subprocess
+import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import websockets
 from helpers import read_jsonl
 
 from physiosync.adapters import tobii
 from physiosync.adapters.tobii import CLOCK, GAZE, IMU, MAG, Segments, TobiiAdapter
-from physiosync.capture.session import SessionManager
+from physiosync.adapters.tobii_files import _live_lines
+from physiosync.capture.session import SessionError, SessionManager
+from physiosync.capture.writer import raw_path
+from physiosync.store.manifest import read_manifest
 
 STREAMS = (GAZE, IMU, MAG, CLOCK)
 
@@ -74,7 +82,8 @@ class Glasses:
         self.recording = None
         self.keepalive_answers = True
         self.live_events = self.stop_works = True
-        self.stop_reply_lost = False
+        self.stop_reply_lost = self.event_reply_lost = self.silent = False
+        self.ntp = True
         self.keepalives = self.unanswered = self.most_unanswered = 0
         self.receiver = None
         self.transport = SimpleNamespace(abort=lambda: None)
@@ -97,6 +106,8 @@ class Glasses:
                 if self.live_events and not self._receiver_task.done():
                     event = {"tag": body[0], "object": body[1]}
                     self.loop.call_soon_threadsafe(self.send, "event", event)
+                if self.event_reply_lost:
+                    raise OSError("timed out")
                 return True
             return {
                 "recorder.uuid": self.recording,
@@ -104,10 +115,10 @@ class Glasses:
                 "system/storage.card-state": "available",
                 "system!available-gaze-frequencies": [50, 100],
                 "settings.gaze-frequency": 100,
-                "system.ntp-is-synchronized": True,
+                "system.ntp-is-synchronized": self.ntp,
             }.get(path, "x")
         finally:
-            if timing is not None:
+            if timing is not None and not self.event_reply_lost:
                 timing["after"] = time.time()
 
     # g3pylib
@@ -148,20 +159,25 @@ class Glasses:
     async def _stream(self):
         while True:
             await asyncio.sleep(0.01)
+            if self.silent:
+                continue
             self.send("gaze", {"gaze2d": [0.5, 0.4], "eyeleft": {"pupildiameter": 3.5}})
             self.send("imu", {"accelerometer": [1, 2, 3], "gyroscope": [4, 5, 6]})
             self.send("imu", {"magnetometer": [7, 8, 9]})
 
 
+def install(g, setattr=setattr):
+    setattr(tobii, "connect_to_glasses", g)
+    setattr(tobii, "rest", g.rest)
+    setattr(tobii, "_resolve", lambda host: "10.0.0.1")
+    setattr(tobii, "_system_time", lambda ip, timeout: {"glasses": "x"})
+    setattr(tobii, "KEEPALIVE_S", 0.02)
+    return g
+
+
 @pytest.fixture
 def glasses(monkeypatch):
-    g = Glasses()
-    monkeypatch.setattr(tobii, "connect_to_glasses", g)
-    monkeypatch.setattr(tobii, "rest", g.rest)
-    monkeypatch.setattr(tobii, "_resolve", lambda host: "10.0.0.1")
-    monkeypatch.setattr(tobii, "_system_time", lambda ip, timeout: {"glasses": "x"})
-    monkeypatch.setattr(tobii, "KEEPALIVE_S", 0.02)
-    return g
+    return install(Glasses(), monkeypatch.setattr)
 
 
 def capture(tmp_path, during=None):
@@ -281,3 +297,142 @@ def test_closing_is_bounded_when_the_glasses_no_longer_answer(monkeypatch):
         return time.monotonic() - t
 
     assert asyncio.run(go()) < 1.0
+
+
+@pytest.mark.parametrize("returns", [True, False])
+def test_stall_is_reported_once_per_stream(glasses, tmp_path, monkeypatch, returns):
+    monkeypatch.setattr(tobii, "STALL_S", 0.1)
+
+    async def stall(adapter):
+        glasses.silent = True
+        await asyncio.sleep(0.3)
+        glasses.silent = not returns
+        await asyncio.sleep(0.05)
+
+    _, m = capture(tmp_path, stall)
+    lost = [] if returns else [(GAZE, "connection_lost")]
+    assert sorted(kinds(m)) == sorted([(GAZE, "no_data"), (IMU, "no_data"), *lost])
+
+
+@pytest.mark.parametrize("fault, message", [("no gaze", "sent no gaze"), ("no live", "Ethernet")])
+def test_failure_after_recorder_start_stops_that_recording(
+    glasses, tmp_path, monkeypatch, fault, message
+):
+    monkeypatch.setattr(tobii, "FIRST_GAZE_S", 0.1)
+    glasses.silent = fault == "no gaze"
+    if fault == "no live":
+
+        async def refuse():
+            raise OSError("refused")
+
+        glasses.with_hostname = lambda ip: refuse()
+    with pytest.raises(SessionError, match=message):
+        capture(tmp_path)
+    assert "recorder!start" in glasses.calls and glasses.recording is None
+    assert list((tmp_path / "takes").iterdir()) == []
+
+
+def test_clock_not_synchronized_is_a_warning_not_a_refusal(glasses, tmp_path):
+    glasses.ntp = False
+    _, m = capture(tmp_path)
+    assert m.warnings == ["tobii.ntp_not_synchronized"] and m.streams[GAZE].n_samples > 5
+
+
+@pytest.mark.parametrize("since", ["before the probe", "after the probe"])
+def test_someone_elses_recording_is_refused_and_left_running(glasses, tmp_path, since):
+    async def go():
+        a = TobiiAdapter()
+        await a.configure({"host": "g"})
+        if since == "after the probe":
+            assert (await a.probe()).connected
+        glasses.recording = "other"
+        if since == "before the probe":
+            status = await a.probe()
+            assert not status.connected and "already recording (other)" in status.detail
+        else:
+            with pytest.raises(RuntimeError, match="already recording"):
+                await a.start(lambda batch: None)
+        await a.stop()
+
+    asyncio.run(go())
+    assert glasses.recording == "other" and "recorder!stop" not in glasses.calls
+
+
+def test_time_event_whose_reply_is_lost_keeps_its_row_without_host_after(glasses, tmp_path):
+    glasses.event_reply_lost = True
+    take, m = capture(tmp_path)
+    assert [r["host_after"] for r in read_jsonl(take, CLOCK)] == [None, None] and kinds(m) == []
+
+
+def test_late_replies_to_the_keepalive_do_not_end_the_live_stream(glasses, tmp_path, monkeypatch):
+    """Real g3pylib: after asyncio.wait_for gave up, a late reply would end its receiver."""
+    glasses.live_events = False
+    late = []
+
+    async def serve(ws):
+        async def answer(request):
+            if request["path"].endswith("keepalive"):
+                await asyncio.sleep(0.1)  # five times KEEPALIVE_S
+                late.append(request["id"])
+            await ws.send(json.dumps({"id": request["id"], "body": request["path"]}))
+
+        async def gaze():
+            for i in range(1000):
+                await ws.send(json.dumps({"signal": "/rudimentary:gaze", "body": [i / 100, {}]}))
+                await asyncio.sleep(0.01)
+
+        tasks = [asyncio.create_task(gaze())]
+        try:
+            async for message in ws:
+                tasks.append(asyncio.create_task(answer(json.loads(message))))
+        finally:
+            for task in tasks:
+                task.cancel()
+
+    async def connect():
+        server = await websockets.serve(serve, "127.0.0.1", 0, subprotocols=["g3api"])
+        port = server.sockets[0].getsockname()[1]
+        return await real.with_url(f"ws://127.0.0.1:{port}/websocket")
+
+    async def after_late_replies(adapter):
+        await asyncio.sleep(0.2)
+        before = adapter._n[GAZE]
+        await asyncio.sleep(0.2)
+        assert len(late) >= 2 and adapter._n[GAZE] > before
+
+    from g3pylib import connect_to_glasses as real
+
+    glasses._receiver_task = SimpleNamespace(done=lambda: True)
+    monkeypatch.setattr(
+        tobii, "connect_to_glasses", SimpleNamespace(with_hostname=lambda ip: connect())
+    )
+    _, m = capture(tmp_path, after_late_replies)
+    assert kinds(m) == [(CLOCK, "clock_events_missing")]
+
+
+def test_killed_app_leaves_the_recording_uuid_and_readable_files(tmp_path):
+    code = (
+        "import asyncio, sys; from pathlib import Path; import test_tobii as t\n"
+        "t.install(t.Glasses())\n"
+        "async def go():\n"
+        "    m = t.SessionManager(Path(sys.argv[1]), t.GAZE, {'tobii': t.TobiiAdapter})\n"
+        "    print(await m.start({'tobii': {'host': 'g'}}), flush=True)\n"
+        "    await asyncio.sleep(60)\n"
+        "asyncio.run(go())"
+    )
+    app = subprocess.Popen(
+        [sys.executable, "-c", code, str(tmp_path)],
+        cwd=Path(__file__).parent, stdout=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    try:
+        take = Path(app.stdout.readline().strip())
+        uuid = read_manifest(take / "manifest.json").device_info["tobii"]["recording_uuid"]
+        time.sleep(1.5)  # the writer flushes every second
+    finally:
+        app.kill()  # SIGKILL: no cleanup of any kind
+        app.communicate()
+    m = read_manifest(take / "manifest.json")
+    assert uuid == "rec-1" and m.stopped_utc is None
+    for sid in STREAMS:
+        rows, complete = _live_lines(raw_path(take / "raw", sid))
+        assert rows and not complete

@@ -38,8 +38,9 @@ Rules that hold for every adapter, without exception:
 
 `StreamEpochs` maps each stream to its absolute epoch in UTC seconds, or `None`
 if the epoch must be derived post-hoc (Tobii). `StopInfo` carries stop wall-clock
-time, sample counts, anomalies, and `info`: what is known only after the capture, merged
-into the manifest's `device_info`.
+time, sample counts and anomalies. Both have an `info` field that is merged into the
+manifest's `device_info`: in `StreamEpochs` what must survive a crash of the app, written as
+soon as `start()` returns (ADR 0019), in `StopInfo` what is known only after the capture.
 
 ---
 
@@ -226,16 +227,24 @@ live signals and the keepalive use g3pylib; the rest is plain HTTP with a socket
 | Ethernet cable out at about 0:48 and left out | `bcc13cdc` | `no_data` after 1 s, then at stop `connection_lost` and `recorder_still_running`, both correct. The glasses recorded on until `tobii-files` stopped them at 187 s, without a gap. All live samples are on the SD card. `stop()` took 20.3 s, over its 10 s limit, because closing the connection waited for an answer; fixed since. |
 | Glasses switched off with the power button, about 0:39 | `23ab83cd` | `connection_lost` at once, `recorder_still_running` at stop: the adapter cannot ask glasses that are off. `stop()` took 6.5 s. **The SD recording survives**: after switching on it is complete, 38.1 s long, and ends 0.2 s after the last live gaze sample. |
 | 2 min with the debug log of g3pylib and HTTP (`--g3-log`) | `69d237ce` | No anomalies, nothing missing. The log is the basis for a fake server. |
+| App killed with `kill -9` after 30 s | `1cdc397b` | The glasses recorded on. The manifest holds the recording's UUID, and the live files are readable up to the last second before the kill. `tobii-files`, 13 s after the kill, stopped the recording at 44.4 s and downloaded it. All 2,992 live gaze samples are on the SD card. |
 | Keepalive withheld for 12 s | glasses `689c5601` | Restart as on 2026-12-31. Events sent meanwhile reached only the SD recording. |
+
+- After the cable is back, data takes about 10 s more to return, and single requests can
+  still take seconds. In `31470160` the reply to `recorder!stop` came too late although the
+  recording had ended, and was wrongly reported as `recorder_still_running`. Since then the
+  adapter asks the glasses before reporting it.
+- No tested fault lost anything the glasses had recorded: the SD files fill every gap of the
+  live stream.
 
 **Taps of the PPG clip on the frame**, placed by the time events (Tobii) and `nSeq` (BITalino).
 Offset is when the PPG first reaches 0, relative to the accelerometer passing 1 m/s² per
 sample; negative means the PPG is earlier.
 
 BITalino `t` is a lower bound: `t_start` is taken before the start command is sent, so the
-first sample is taken later. `min(arrival_ts − nSeq / f)`, over the first 60 s, is an upper bound for the time of
-the first sample, since no sample arrives before it is taken. The true offset lies between
-the two columns. `t` is written as the lower bound.
+first sample is taken later. `min(arrival_ts − nSeq / f)`, over the first 60 s, is an upper
+bound for the time of the first sample, since no sample arrives before it is taken. The true
+offset lies between the two columns. `t` is written as the lower bound.
 
 | Take | Live delay | Taps | Distance between bounds | Median, lower bound | Median, upper bound |
 | --- | --- | --- | --- | --- | --- |
@@ -269,11 +278,6 @@ residual of 1.1 ms. Fitting all 181 gives 10.3 ppm and 10.3 ms, because a slow a
 not delayed equally both ways. Phase 3 should fit the fast ones and may not treat the
 epoch as constant.
 
-- After the cable is back, data takes about 10 s more to return, and single requests can
-  still take seconds. In `31470160` the reply to `recorder!stop` came too late although the
-  recording had ended, and was wrongly reported as `recorder_still_running`. Since then the
-  adapter asks the glasses before reporting it.
-
 - Gaps of up to 0.406 s in the magnetometer are in the SD files too: they come from the
   device.
 - Gaze rows arrive without values when nobody wears the glasses.
@@ -292,7 +296,9 @@ stopping, download the small files over HTTP (`recording.g3`, `gazedata.gz`,
 `imudata.gz`, `eventdata.gz`) via `recordings/<uuid>.http-path`. These are full-rate,
 written device-side and immune to network loss. `created` in `recording.g3` is not a
 safe epoch: it was 1.033 s early on 2026-12-31. `python -m physiosync.devcheck
-tobii-files --take <uuid>` repeats a failed download and compares both recordings.
+tobii-files --take <uuid>` repeats a failed download and compares both recordings. It also
+recovers a take whose app crashed: it stops the recording on the glasses if it is this take's.
+
 **The scene video mp4 is deliberately not downloaded yet** (~1.2 GB for 30 min);
 it is deferred to the playback phase. Everything else about this path is built now.
 

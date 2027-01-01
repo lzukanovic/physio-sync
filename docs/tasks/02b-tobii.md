@@ -102,7 +102,7 @@ frontend, Parquet, epoch fitting, resampling.
 
 ## Hardware checks
 
-Write the results into `docs/adapters.md` with date and take UUID. All seven are done
+Write the results into `docs/adapters.md` with date and take UUID. All eight are done
 (2027-01-01).
 
 1. 60 seconds, then 5 minutes: no unexplained gaps, device files downloaded.
@@ -113,11 +113,12 @@ Write the results into `docs/adapters.md` with date and take UUID. All seven are
    because each restarts the BITalino. Done on 2027-01-01
    (`docs/measurements/2027-01-01-tap-offsets.md`).
 4. Withhold the keepalive: done with a probe on 2027-01-01, the stream restarts.
-5. Unplug the cable for 5 s, 15 s and 60 s (15 s should cause a restart): what the take, the SD recording and
-   `stop()` do.
+5. Unplug the cable for 5 s, 15 s and 60 s (15 s should cause a restart): what the take, the
+   SD recording and `stop()` do.
 6. Switch the glasses off mid-take: `stop()` still finalises the take.
 7. One 2-minute take with g3pylib's debug log saved to a file, as the basis for a fake
    server once the glasses are gone.
+8. Kill the app with `kill -9` mid-take, then `tobii-files` on that take (ADR 0019).
 
 Keep every take from these checks and back them up. They cannot be repeated later.
 

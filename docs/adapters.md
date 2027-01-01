@@ -192,6 +192,12 @@ the time events.
 | 2027-01-01 | take `622679db` | 0 | 0.080 s | 1.040 s |
 | 2027-01-01 | take `125fb5b5` | 0 | 0.081 s | 1.090 s |
 | 2027-01-01 | take `c28a5da8` | 0 | 0.081 s | 1.046 s |
+| 2027-01-01 | take `69d237ce` | 0 | 0.081 s | 1.048 s |
+| 2027-01-01 | take `31470160` (cable out) | 0 | 1.046 s | 0 s |
+| | | 1 | 0.082 s | 51.088 s |
+| | | 2 | 0.086 s | 120.926 s |
+| 2027-01-01 | take `bcc13cdc` (cable out) | 0 | 1.076 s | 0 s |
+| 2027-01-01 | take `23ab83cd` (switched off) | 0 | 1.020 s | 0 s |
 
 - Neither value may be assumed: both differ between takes without any restart.
 - So far the delay is about 1 s when both share a zero and about 0.1 s when they do
@@ -215,7 +221,11 @@ live signals and the keepalive use g3pylib; the rest is plain HTTP with a socket
 | 90 s with BITalino, five taps of the PPG clip on the frame at the start and five later | `2e79b7a0` | No anomalies, nothing missing from either device. All ten taps show in the accelerometer. In nine the PPG reaches 0 within 75 ms of it, 75 ms before to 10 ms after, median 35 ms before; in the other, 249 ms after. |
 | **30 min with BITalino**, worn, five taps at the start and five at the end | `39675397` | Nothing missing from either device, one segment. Gaze 99.82 Hz, values in 98.1% of rows. One stall: 1.13 s without gaze at 190 s, after which all of it arrived. |
 | Four takes of 60 s with BITalino and taps, BITalino restarted each time | `3c73370e`, `622679db`, `125fb5b5`, `c28a5da8` | No anomalies, nothing missing. |
-| Live against SD | all nine takes | Every live sample is on the SD card with the same values, and none is missing between the first and the last. |
+| Live against SD | all takes of the day | Every live sample is on the SD card with the same values, and none is missing within a segment. |
+| Ethernet cable out at the recording unit for 5, 15 and 60 s | `31470160` | **5 s**: no data for 14.3 s, then a restart (segment 1). **15 s**: no data for 28.8 s, then a restart (segment 2). **60 s**: live connection lost for the rest of the take, reported 49 s after the last sample. The SD recording has no gap. Every live sample is on it, and all three segments were placed by time events. |
+| Ethernet cable out at about 0:48 and left out | `bcc13cdc` | `no_data` after 1 s, then at stop `connection_lost` and `recorder_still_running`, both correct. The glasses recorded on until `tobii-files` stopped them at 187 s, without a gap. All live samples are on the SD card. `stop()` took 20.3 s, over its 10 s limit, because closing the connection waited for an answer; fixed since. |
+| Glasses switched off with the power button, about 0:39 | `23ab83cd` | `connection_lost` at once, `recorder_still_running` at stop: the adapter cannot ask glasses that are off. `stop()` took 6.5 s. **The SD recording survives**: after switching on it is complete, 38.1 s long, and ends 0.2 s after the last live gaze sample. |
+| 2 min with the debug log of g3pylib and HTTP (`--g3-log`) | `69d237ce` | No anomalies, nothing missing. The log is the basis for a fake server. |
 | Keepalive withheld for 12 s | glasses `689c5601` | Restart as on 2026-12-31. Events sent meanwhile reached only the SD recording. |
 
 **Taps of the PPG clip on the frame**, placed by the time events (Tobii) and `nSeq` (BITalino).
@@ -258,6 +268,11 @@ to 162 ms. Fitting the 83 fastest gives a drift of 8.6 ppm (15.5 ms over the tak
 residual of 1.1 ms. Fitting all 181 gives 10.3 ppm and 10.3 ms, because a slow answer is
 not delayed equally both ways. Phase 3 should fit the fast ones and may not treat the
 epoch as constant.
+
+- After the cable is back, data takes about 10 s more to return, and single requests can
+  still take seconds. In `31470160` the reply to `recorder!stop` came too late although the
+  recording had ended, and was wrongly reported as `recorder_still_running`. Since then the
+  adapter asks the glasses before reporting it.
 
 - Gaps of up to 0.406 s in the magnetometer are in the SD files too: they come from the
   device.

@@ -1,7 +1,10 @@
 """Tobii adapter against fake glasses, through the real session manager. No hardware."""
 
 import asyncio
+import base64
+import hashlib
 import time
+from types import SimpleNamespace
 
 import pytest
 from helpers import read_jsonl
@@ -70,10 +73,11 @@ class Glasses:
         self.zero = time.monotonic()
         self.recording = None
         self.keepalive_answers = True
-        self.live_events = True
+        self.live_events = self.stop_works = True
+        self.stop_reply_lost = False
         self.keepalives = self.unanswered = self.most_unanswered = 0
         self.receiver = None
-        self.transport = None
+        self.transport = SimpleNamespace(abort=lambda: None)
 
     def rest(self, ip, method, path, body=None, timeout=5.0, timing=None):
         self.calls.append(path)
@@ -84,7 +88,10 @@ class Glasses:
                 self.recording = "rec-1"
                 return True
             if path == "recorder!stop":
-                self.recording = None
+                if self.stop_works:
+                    self.recording = None
+                if self.stop_reply_lost:
+                    raise OSError("timed out")
                 return True
             if path == "recorder!send-event":
                 if self.live_events and not self._receiver_task.done():
@@ -229,3 +236,48 @@ def test_receiver_ending_is_reported_at_once_and_the_take_survives(glasses, tmp_
     take, m = capture(tmp_path, die)
     assert kinds(m) == [(GAZE, "connection_lost"), (CLOCK, "clock_events_missing")]
     assert len(read_jsonl(take, GAZE)) > 5 and glasses.recording is None
+
+
+@pytest.mark.parametrize("stops, expected", [(True, []), (False, ["recorder_still_running"])])
+def test_lost_reply_to_recorder_stop_is_checked_before_it_is_reported(
+    glasses, tmp_path, stops, expected
+):
+    glasses.stop_reply_lost, glasses.stop_works = True, stops
+    _, m = capture(tmp_path)
+    assert [a.kind for a in m.anomalies] == expected
+    assert m.device_info["tobii"]["recording_uuid"] == "rec-1"
+
+
+def test_closing_is_bounded_when_the_glasses_no_longer_answer(monkeypatch):
+    """Real g3pylib against a server that goes silent: with the cable out, stop() took 20 s."""
+    monkeypatch.setattr(tobii, "CLOSE_S", 0.3)
+
+    async def silent_server(reader, writer):
+        request = (await reader.readuntil(b"\r\n\r\n")).decode()
+        key = next(
+            x.split(": ")[1] for x in request.split("\r\n") if "sec-websocket-key" in x.lower()
+        )
+        digest = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+        writer.write(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            b"Sec-WebSocket-Protocol: g3api\r\nSec-WebSocket-Accept: "
+            + base64.b64encode(digest)
+            + b"\r\n\r\n"
+        )
+        await asyncio.sleep(60)  # answers nothing, not even the closing handshake
+
+    async def go():
+        server = await asyncio.start_server(silent_server, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        a = TobiiAdapter()
+        a._g3 = await tobii.connect_to_glasses.with_url(f"ws://127.0.0.1:{port}/websocket")
+        for _ in range(3):
+            a._keepalives.add(asyncio.create_task(a._g3.rudimentary.keepalive()))
+        await asyncio.sleep(0.05)
+        a._stopping = True
+        t = time.monotonic()
+        await a._close_live()
+        server.close()
+        return time.monotonic() - t
+
+    assert asyncio.run(go()) < 1.0

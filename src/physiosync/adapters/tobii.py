@@ -17,6 +17,7 @@ import time
 import uuid
 
 from g3pylib import connect_to_glasses
+from g3pylib._utils import _raise_error
 
 from physiosync.adapters.base import (
     Anomaly,
@@ -67,8 +68,8 @@ FIRST_GAZE_S = 10.0  # measured 1.1 s after recorder!start returned
 # stop() has 10 s in all. Worst case, cable unplugged: these add up to 9.
 LAST_EVENT_S = 1.5
 LAST_EVENT_LIVE_S = 0.5  # live events arrive about 20 ms after they are sent
-RECORDER_STOP_S = 4.0
-STATUS_S = 1.0
+RECORDER_STOP_S = 3.5
+STATUS_S = 1.5  # one reading after recorder!stop: the clock, or whether it is still recording
 CLOSE_S = 2.0
 # A clock event this far behind the newest sample of any stream is on a new clock. Only for clock
 # events, which arrive in about 0.02 s: samples can lag each other by nearly this much without a
@@ -352,6 +353,8 @@ class TobiiAdapter:
         # g3pylib would put each signal in its own queue, which loses the order between signals
         # when a burst arrives, and segments depend on it. This also stamps local_ts on receipt.
         conn._receive_signal = self._on_signal
+        # Reported as connection_lost instead of a traceback in the terminal.
+        conn._receiver_task.remove_done_callback(_raise_error)
         conn._receiver_task.add_done_callback(self._on_receiver_done)
         for name, handler in (("gaze", self._gaze), ("imu", self._imu), ("event", self._event)):
             # asyncio.wait leaves the request alone when time runs out; wait_for would cancel it.
@@ -538,7 +541,18 @@ class TobiiAdapter:
         except (OSError, ValueError, asyncio.TimeoutError) as e:
             ok, error = False, repr(e)
         if not ok:
-            detail = f"could not stop recording {self._recording}: {error}"
+            # Ask before reporting: after a network fault the reply can be late although the
+            # recording ended (take 31470160).
+            try:
+                running = await call(
+                    STATUS_S, lambda: rest(self._ip, "GET", "recorder.uuid", timeout=STATUS_S)
+                )
+            except (OSError, ValueError, asyncio.TimeoutError):
+                running = self._recording  # unreachable: assume the worst
+            if running is None or running != self._recording:
+                log.warning("tobii: recording stopped, but without a clear reply: %s", error)
+                return
+            detail = f"could not confirm that recording {self._recording} stopped: {error}"
             self._anomaly(GAZE, "recorder_still_running", detail)
             return
         try:
@@ -552,12 +566,20 @@ class TobiiAdapter:
         if self._g3 is None:
             return
         conn, self._g3 = self._g3._connection, None
-        try:
-            await asyncio.wait_for(conn.close(), CLOSE_S)
-        except Exception:  # expected with the cable unplugged
-            log.warning("tobii: closing the live connection failed", exc_info=True)
-            if conn.transport is not None:
+        if self._lost:  # close() would only raise the error already reported
+            conn.transport.abort()
+        else:
+            # Not wait_for: it waits for the cancelled close() to end, which takes websockets
+            # 20 s when the glasses do not answer (take bcc13cdc). Cutting the socket ends it.
+            closing = asyncio.create_task(conn.close())
+            done, _ = await asyncio.wait({closing}, timeout=CLOSE_S)
+            if not done:
                 conn.transport.abort()
+                await asyncio.wait({closing}, timeout=CLOSE_S)
+            if not closing.done():
+                closing.cancel()
+            elif not closing.cancelled() and closing.exception() is not None:
+                log.warning("tobii: closing the live connection: %r", closing.exception())
         # Requests without an answer never end by themselves once the socket is closed.
         pending = list(self._keepalives)
         for task in pending:

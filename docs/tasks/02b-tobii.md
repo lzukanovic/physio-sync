@@ -102,7 +102,8 @@ frontend, Parquet, epoch fitting, resampling.
 
 ## Hardware checks
 
-Write the results into `docs/adapters.md` with date and take UUID.
+Write the results into `docs/adapters.md` with date and take UUID. All seven are done
+(2027-01-01).
 
 1. 60 seconds, then 5 minutes: no unexplained gaps, device files downloaded.
 2. First a 90 s rehearsal of `devcheck both`, with taps and download; fix what fails.

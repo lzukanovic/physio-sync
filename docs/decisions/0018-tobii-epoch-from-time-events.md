@@ -13,7 +13,8 @@ start, every 10 s, at once after a restart, and before stopping. The glasses sta
 the live stream's clock and, in the SD recording, on that recording's clock. Host time is
 taken around the request, connecting excluded.
 
-- The epoch of each live segment is fitted from the events in `tobii.clock`.
+- The epoch of each live segment is fitted from the events in `tobii.clock`, using those
+  answered fastest: slow answers skew the fit (`docs/adapters.md`, take `39675397`).
 - The SD recording gets its own epoch from the same events in `eventdata.gz`.
 - An event that never arrives live gets no row and is counted in `clock_events_missing`.
 - The manifest epoch stays null until the post-stop job (Phase 3) derives it.

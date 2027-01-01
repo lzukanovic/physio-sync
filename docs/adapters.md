@@ -185,6 +185,8 @@ the time events.
 | 2027-01-01 | take `b5afeb13` | 0 | 1.024 s | 0 s |
 | 2027-01-01 | take `706c5b51` | 0 | 0.079 s | 1.063 s |
 | 2027-01-01 | take `497e7774` (12 s) | 0 | 1.039 s | 0 s |
+| 2027-01-01 | take `2e79b7a0` | 0 | 1.043 s | 0 s |
+| 2027-01-01 | take `39675397` (30 min) | 0 | 0.080 s | 1.048 s |
 
 - Neither value may be assumed: both differ between takes without any restart.
 - So far the delay is about 1 s when both share a zero and about 0.1 s when they do
@@ -205,8 +207,32 @@ live signals and the keepalive use g3pylib; the rest is plain HTTP with a socket
 | --- | --- | --- |
 | 60 s, not worn | `b5afeb13` | Gaze 99.82 Hz, IMU 121.08 Hz, magnetometer 9.75 Hz. No anomalies. |
 | 5 min, worn | `706c5b51` | Gaze 99.82 Hz, IMU 121.04 Hz, magnetometer 9.76 Hz. No anomalies. Gaze values in 96.4% of rows. |
-| Live against SD, both takes | both | Every live sample is on the SD card with the same values, and none is missing between the first and the last. |
+| 90 s with BITalino, five taps of the PPG clip on the frame at the start and five later | `2e79b7a0` | No anomalies, nothing missing from either device. All ten taps show in the accelerometer. In nine the PPG reaches 0 within 75 ms of it, 75 ms before to 10 ms after, median 35 ms before; in the other, 249 ms after. |
+| **30 min with BITalino**, worn, five taps at the start and five at the end | `39675397` | Nothing missing from either device, one segment. Gaze 99.82 Hz, values in 98.1% of rows. One stall: 1.13 s without gaze at 190 s, after which all of it arrived. |
+| Live against SD | all five takes | Every live sample is on the SD card with the same values, and none is missing between the first and the last. |
 | Keepalive withheld for 12 s | glasses `689c5601` | Restart as on 2026-12-31. Events sent meanwhile reached only the SD recording. |
+
+**Taps of the PPG clip on the frame**, placed by the time events (Tobii) and `nSeq` (BITalino).
+Offset is when the PPG first reaches 0, relative to the accelerometer passing 1 m/s² per
+sample; negative means the PPG is earlier.
+
+| Take | Live delay | Taps | Median | Range |
+| --- | --- | --- | --- | --- |
+| `2e79b7a0` | 1.043 s | 9 of 10 | −35 ms | −75 to +10 ms |
+| `39675397`, start | 0.080 s | 5 of 5 | −54 ms | −68 to +11 ms |
+| `39675397`, 29 min later | 0.080 s | 5 of 5 | −44 ms | −63 to +12 ms |
+
+- The tenth tap in `2e79b7a0` is at +249 ms, with no clear PPG drop at contact.
+- The live delay differs by almost 1 s between these takes, the tap offset by about 15 ms.
+  The time events remove the delay.
+- The PPG reacts to light and can drop before the clip touches the frame, so this shows
+  agreement within tens of milliseconds, not better.
+
+**Clock fit over 30 min** (`39675397`): the time events took 12.6 ms to answer (median), up
+to 162 ms. Fitting the 83 fastest gives a drift of 8.6 ppm (15.5 ms over the take) with a
+residual of 1.1 ms. Fitting all 181 gives 10.3 ppm and 10.3 ms, because a slow answer is
+not delayed equally both ways. Phase 3 should fit the fast ones and may not treat the
+epoch as constant.
 
 - Gaps of up to 0.406 s in the magnetometer are in the SD files too: they come from the
   device.

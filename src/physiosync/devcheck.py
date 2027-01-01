@@ -39,10 +39,10 @@ async def run(configs: dict[str, dict], seconds: float, taps: bool = False):
     print(f"recording {seconds:g} s", flush=True)
     try:
         if taps:  # start() returned, so every device has delivered its first sample
-            cue("BOTH DEVICES ARE RECORDING. TAP NOW: five taps, one second apart.")
+            cue("BOTH DEVICES ARE RECORDING. TAP NOW: five taps, hold each for one second.")
             left = min(LAST_TAPS_S, seconds / 2)
             await asyncio.sleep(seconds - left)
-            cue(f"TAP AGAIN NOW: five taps, one second apart. {left:.0f} s left.")
+            cue(f"TAP AGAIN NOW: five taps, hold each for one second. {left:.0f} s left.")
             await asyncio.sleep(left)
         else:
             await asyncio.sleep(seconds)

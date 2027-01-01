@@ -11,6 +11,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from physiosync.adapters.base import Anomaly
+
 SCHEMA_VERSION = 1
 
 
@@ -51,8 +53,12 @@ class Manifest(BaseModel):
     stop minus start is how far the wall clock was stepped or slewed during the take (ADR 0012)."""
     reference_stream: str
     streams: dict[str, StreamInfo] = Field(default_factory=dict)
+    device_info: dict[str, dict] = Field(default_factory=dict)
+    """Adapter id -> what the device reported when probed, e.g. battery."""
     usable_window: tuple[float, float] | None = None
     warnings: list[str] = Field(default_factory=list)
+    anomalies: list[Anomaly] = Field(default_factory=list)
+    """What the adapters observed and did not correct, filled at stop (ADR 0016)."""
 
 
 def read_manifest(path: Path) -> Manifest:

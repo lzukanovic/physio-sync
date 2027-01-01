@@ -61,19 +61,26 @@ class SessionManager:
             unknown = set(configs) - set(self._factories)
             if not configs or unknown:
                 raise SessionError(f"unknown or no adapters: {sorted(unknown)}")
-            adapters = [self._factories[aid]() for aid in configs]
-            warnings: list[str] = []
-            for a, cfg in zip(adapters, configs.values()):
-                status = await a.probe()
-                if not status.connected:
-                    raise SessionError(f"{a.id}: {status.detail or 'not connected'}")
-                warnings.extend(status.warnings)
-                await a.configure(cfg)
-
-            take_id = str(uuid.uuid4())
-            self.take_dir = self.takes_dir / take_id
-            (self.take_dir / "raw").mkdir(parents=True)
+            # From here on any failure stops every adapter created, started or not: a probe may
+            # already hold a connection (ADR 0016).
+            adapters = self._adapters = [self._factories[aid]() for aid in configs]
             try:
+                # All configurations first: a bad one is refused before any slow connect.
+                for a, cfg in zip(adapters, configs.values()):
+                    await a.configure(cfg)
+                warnings: list[str] = []
+                device_info: dict[str, dict] = {}
+                for a in adapters:
+                    status = await a.probe()
+                    if not status.connected:
+                        raise SessionError(f"{a.id}: {status.detail or 'not connected'}")
+                    warnings.extend(status.warnings)
+                    if status.info:
+                        device_info[a.id] = status.info
+
+                take_id = str(uuid.uuid4())
+                self.take_dir = self.takes_dir / take_id
+                (self.take_dir / "raw").mkdir(parents=True)
                 self.manifest = Manifest(
                     uuid=take_id,
                     app_version=__version__,
@@ -86,6 +93,7 @@ class SessionManager:
                         for a in adapters
                         for s in a.streams
                     },
+                    device_info=device_info,
                     warnings=warnings,
                 )
                 self._write()
@@ -106,8 +114,10 @@ class SessionManager:
                 self.live.t_start = wall
                 self.manifest.wall_monotonic_delta = (wall - mono, None)
                 for a in adapters:
-                    epochs = await a.start(sink)
-                    self._adapters.append(a)
+                    try:
+                        epochs = await a.start(sink)
+                    except Exception as e:
+                        raise SessionError(f"{a.id}: {e}") from e
                     for sid, epoch in epochs.epochs.items():
                         self.manifest.streams[sid].epoch_utc = epoch
                         self.manifest.streams[sid].epoch_method = epochs.methods.get(sid)
@@ -137,6 +147,7 @@ class SessionManager:
                     elif info.epoch_utc is not None:
                         info.coverage_utc = (info.epoch_utc + local[0], info.epoch_utc + local[1])
             for i in infos:
+                m.anomalies.extend(i.anomalies)
                 for sid, n in i.n_samples.items():
                     if n != w.n_samples.get(sid):
                         log.error(
@@ -159,13 +170,14 @@ class SessionManager:
             await self._discard()
 
     async def _teardown(self) -> list[StopInfo]:
-        """Stop every started adapter (one failing never leaves another running), then the writer."""
+        """Stop every adapter (one failing never leaves another running), then the writer."""
         results = await asyncio.gather(*(a.stop() for a in self._adapters), return_exceptions=True)
         infos = []
         for a, r in zip(self._adapters, results):
             if isinstance(r, BaseException):
                 log.error("%s: stop failed", a.id, exc_info=r)
-                self.manifest.warnings.append(f"capture.stop_failed:{a.id}")
+                if self.manifest is not None:
+                    self.manifest.warnings.append(f"capture.stop_failed:{a.id}")
             else:
                 infos.append(r)
         self.live.end()
@@ -177,7 +189,8 @@ class SessionManager:
         try:
             await self._teardown()
         finally:
-            shutil.rmtree(self.take_dir, ignore_errors=True)
+            if self.take_dir is not None:
+                shutil.rmtree(self.take_dir, ignore_errors=True)
             self._clear()
 
     def _write(self) -> None:

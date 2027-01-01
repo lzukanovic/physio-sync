@@ -11,11 +11,15 @@ class SourceAdapter(Protocol):
     id: str                    # "bitalino", "tobii", "scaner", "replay:tobii"
     streams: list[StreamSpec]  # what this adapter produces
 
-    async def probe(self) -> DeviceStatus: ...
     async def configure(self, cfg: dict) -> None: ...
+    async def probe(self) -> DeviceStatus: ...
     async def start(self, sink: SampleSink) -> StreamEpochs: ...
     async def stop(self) -> StopInfo: ...
 ```
+
+The session manager calls them in that order, `configure()` and `probe()` for every
+adapter before the first `start()`, and reads `streams` after `configure()`. On any
+failure it calls `stop()` on every adapter it created, started or not (ADR 0016).
 
 Rules that hold for every adapter, without exception:
 
@@ -27,8 +31,8 @@ Rules that hold for every adapter, without exception:
   `docs/decisions/0004-no-cross-device-anchoring.md`).
 - **Emit sample batches, not single samples.** One batch per device callback or
   per WebSocket message.
-- **Report health, do not decide.** Anomalies go into the quality report; the
-  adapter does not silently correct them.
+- **Report health, do not decide.** Anomalies go into the manifest and from there
+  into the quality report; the adapter does not silently correct them.
 - **Stopping must be safe at any time**, including mid-batch and while
   disconnected.
 
@@ -74,24 +78,57 @@ Write three columns:
 | `arrival_ts` | `time.time()` on the frame callback | Diagnostic only. Never used for alignment.                                         |
 | `nseq`       | as received, unwrapped              | Loss detection, and lets end-anchored `t` be derived later.                        |
 
-`t_start` is host wall-clock captured immediately before the start command
-returns. It is a host timestamp; there is no device-side anchor and none is
-sought.
+`t_start` is host wall-clock captured immediately before the start command is
+sent. It is a host timestamp; there is no device-side anchor and none is
+sought. If the first `nSeq` is not 0, the stream is restarted before the take begins,
+up to 3 times (ADR 0016).
 
 **End-anchored timestamps are not written at capture time.** The variant
 `t_start + nSeq · (t_end − t_start)/(N−1)` is derived in the post-stop job into
 the Parquet file as `t_endanchored`, so the accuracy comparison runs off archived
 recordings rather than needing fresh captures.
 
-**Sequence continuity.** Assert `nSeq` increases by exactly 1 per frame. Log
-every violation with its magnitude into the quality report. Whether the SDK hands
-back a raw 4-bit field (wrapping every 16 samples) or an already-unwrapped
-counter must be established by measurement on the first real capture, not
-assumed — it changes whether losses that are multiples of 16 are detectable, and
-the thesis makes a claim about this. If wrapping is observed, unwrap here in the
-adapter and record the ambiguous-boundary count.
+**Sequence continuity.** `nSeq` must increase by exactly 1 per frame. Every other
+step is recorded as an `nseq_gap` anomaly with its size. The SDK's counter does not
+wrap: the 2026-12-31 capture reaches 100,714 with every step equal to 1
+(`docs/measurements/2026-12-31-joint-capture.md`), so the adapter unwraps nothing.
+**Still open:** whether the SDK itself unwraps a 4-bit field sent by the device. If
+it does, losing an exact multiple of 16 samples leaves no gap in `nSeq`. A
+continuous `nSeq` therefore does not prove that nothing was lost; compare the
+sample count with elapsed time as well.
+
+**Anomaly kinds:** `stream_restarted`, `nseq_first` (still not 0 after the restarts),
+`nseq_gap`, `no_data` (no frame within the receive
+timeout: 1 s, or 2 s at 1 Hz), `connection_lost`, `callback_error`, `stop_timeout`.
 
 Default sampling rate 100 Hz. The configured channels are chosen by the operator.
+
+**Measured on the device, 2027-01-01** (MacBook with Apple Silicon, `M1_310`
+binary, one channel; not yet repeated on the Windows lab PC). Takes are named by the
+start of their UUID.
+
+| Check | Take | Result |
+| --- | --- | --- |
+| 60 s at 100 Hz | `a09049db` | 6,006 samples, no gaps. Delivery lagged by up to 754 ms and caught up. |
+| 5 min at 100 Hz | `b48675a9` | 29,989 samples, 99.9999 Hz. Opened with `nSeq` 12, then 17; no gaps after that. |
+| 30 min at 100 Hz, pulse sensor worn | `87315c92` | 180,001 samples, no gaps, no anomalies, 100.0003 Hz. The earliest arrivals moved by about 7 ms over the take. Pulse readable in every minute. |
+| 70 s at 1000 Hz | `98fbb88f` | 69,974 samples, no gaps, 1000.02 Hz. |
+| Five immediate restarts | `80097231`, `b0f0643d`, `c86f417c`, `b117e3ac`, `a70a096a` | All connected, each after 3 refusals, 24-31 s per run including 3 s of recording. `c86f417c` opened with 12, 17. |
+| About 4 m away, closed door and a thicker wall | `49ed0863` | Connection held: 23,999 samples in 4 min, no gaps. |
+| Carried outside and back | `8783d9e1` | Stalls of up to 1.8 s with nothing missing, then silence. Noticed after 1 s. No data again by the end of the take, about 2 min after returning. |
+| Switched off mid-capture | `61038595` | Noticed after 1 s, all 1,314 received samples saved, manifest complete. |
+| Switched off again, stop limit now 10 s | `88314cc5` | Same, and `stop()` finished by itself in about 7 s. |
+| Stalled live client (ADR 0013), 60 s each | `2b50420a` without a client, `533b01ee` with | 6,002 samples both times, no gaps, longest arrival gap 124 and 127 ms. The client that stopped reading missed 8,797 frames. Live feed sped up from 10 to about 200 frames a second so that the client really stalls. |
+
+- **`nSeq` does not show a lost connection**: it runs without a gap and then stops.
+- **The SDK reports neither loss**, by exception or disconnect event.
+- **After a loss the device reconnects** without being switched off and on
+  (`d5c5004c`), but only in a new take. Reconnecting within a take is Phase 6.
+- `8783d9e1` and `61038595` carry a `stop_timeout` because the limit was then 5 s.
+- The automatic restart after a bad first `nSeq` has only run against the fake device:
+  none of the 9 takes recorded since it was added opened with 12, 17.
+- Rates compare the least delayed samples near each end of the take. A fit over all
+  samples is skewed by delivery lag on short takes.
 
 ---
 

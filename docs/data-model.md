@@ -106,8 +106,13 @@ or crashed.
       "n_samples": "..."
     }
   },
+  "device_info": {"bitalino": {"address": "98:D3:...", "battery_percent": 84.8}},
   "usable_window": [1774477264.901, 1774477560.02],
-  "warnings": ["tobii.ntp_not_synchronized"]
+  "warnings": ["tobii.ntp_not_synchronized"],
+  "anomalies": [
+    {"stream_id": "bitalino.main", "kind": "nseq_gap", "detail": "4100 -> 4105",
+     "magnitude": 5.0, "t_utc": 1774477305.951}
+  ]
 }
 ```
 
@@ -135,6 +140,10 @@ The absolute value is meaningless (the monotonic origin is arbitrary); only
 take. Flagged in the quality report above a threshold (Phase 3).
 
 `usable_window` is the intersection of all streams' `coverage_utc`.
+
+`device_info` is what each adapter reported when probed, keyed by adapter id.
+`anomalies` is what the adapters observed and did not correct, filled at stop
+(ADR 0016; kinds in `docs/adapters.md`). `warnings` are tags about the take itself.
 
 ## Ragged starts
 

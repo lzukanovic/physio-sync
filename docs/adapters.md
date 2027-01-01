@@ -216,12 +216,21 @@ live signals and the keepalive use g3pylib; the rest is plain HTTP with a socket
 Offset is when the PPG first reaches 0, relative to the accelerometer passing 1 m/s² per
 sample; negative means the PPG is earlier.
 
-| Take | Live delay | Taps | Median | Range |
-| --- | --- | --- | --- | --- |
-| `2e79b7a0` | 1.043 s | 9 of 10 | −35 ms | −75 to +10 ms |
-| `39675397`, start | 0.080 s | 5 of 5 | −54 ms | −68 to +11 ms |
-| `39675397`, 29 min later | 0.080 s | 5 of 5 | −44 ms | −63 to +12 ms |
+BITalino `t` is a lower bound: `t_start` is taken before the start command is sent, so the
+first sample is taken later. `min(arrival_ts − nSeq / f)` is an upper bound for the time of
+the first sample, since no sample arrives before it is taken. The true offset lies between
+the two columns. `t` is written as the lower bound.
 
+| Take | Live delay | Taps | Distance between bounds | Median, lower bound | Median, upper bound |
+| --- | --- | --- | --- | --- | --- |
+| `2e79b7a0` | 1.043 s | 9 of 10 | 41.6 ms | −35 ms (−75 to +10) | +6 ms (−34 to +52) |
+| `39675397`, start | 0.080 s | 5 of 5 | 39.6 ms | −54 ms (−68 to +11) | −14 ms (−28 to +51) |
+| `39675397`, 29 min later | 0.080 s | 5 of 5 | 39.6 ms | −44 ms (−63 to +12) | −5 ms (−24 to +52) |
+
+- **The +10 ms of the 2026-12-31 capture used the upper bound.** Compare it with the last
+  column only, not with the lower bound.
+- The distance is the smallest over the whole take. In `39675397` it falls from 42.3 ms in
+  the first quarter to 39.6 ms in the last, as the clocks drift apart.
 - The tenth tap in `2e79b7a0` is at +249 ms, with no clear PPG drop at contact.
 - The live delay differs by almost 1 s between these takes, the tap offset by about 15 ms.
   The time events remove the delay.

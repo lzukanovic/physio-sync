@@ -53,8 +53,9 @@ the stream again on the same connection, up to 3 times, and records each restart
 `nseq_first`, and raw `nseq` allows a later correction. Replay still subtracts the
 first value because it can seek into a recording.
 
-**A refused connection is retried for about 30 s.** After a close the device refuses
-connections for a while (at least 13 s measured). One capture in seven still failed
+**A refused connection is retried for about 30 s.** After a close the device can refuse
+connections for a while (at least 13 s measured), though 13 later takes in a row
+reconnected at once. One capture in seven still failed
 after five refusals; the cause is unknown and may be specific to macOS.
 
 **Consequences.** A take that lost its device is still a valid take that says so. A

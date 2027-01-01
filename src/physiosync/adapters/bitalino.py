@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 STREAM = "bitalino.main"
 RATES = (1, 10, 100, 1000)
 # Measured 2027-01-01: connecting takes 6-16 s, first frame 30-160 ms after start.
-# After a close the device refuses connections ("could not be found", 3.4 s per attempt) for 13 s or
+# After a close the device can refuse connections ("could not be found", 3.4 s per attempt) for 13 s or
 # more; one measured reconnect was up 33 s after the close. So new attempts start for RETRY_S, and
 # CONNECT_S leaves room for the last one to finish.
 RETRY_S = 32.0

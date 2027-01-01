@@ -125,8 +125,11 @@ start of their UUID.
 - **After a loss the device reconnects** without being switched off and on
   (`d5c5004c`), but only in a new take. Reconnecting within a take is Phase 6.
 - `8783d9e1` and `61038595` carry a `stop_timeout` because the limit was then 5 s.
-- The automatic restart after a bad first `nSeq` has only run against the fake device:
-  none of the 9 takes recorded since it was added opened with 12, 17.
+- The automatic restart after a bad first `nSeq` works on the device: `09bd024c` opened
+  with 12, was restarted once, and then ran from 0 with normal arrival times. In all,
+  3 of the 31 takes that day opened with 12.
+- Reconnecting right after a take is not always refused: 13 short takes in a row,
+  `2e968fbb` to `09bd024c`, all connected at the first attempt, about 6.5 s per run.
 - Rates compare the least delayed samples near each end of the take. A fit over all
   samples is skewed by delivery lag on short takes.
 

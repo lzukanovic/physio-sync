@@ -51,6 +51,7 @@ $PHYSIOSYNC_DATA/
         recording.g3
         gazedata.gz
         imudata.gz
+        eventdata.gz
       quality.json
 ```
 
@@ -90,7 +91,7 @@ or crashed.
       "nominal_hz": 100,
       "source": "tobii",
       "epoch_utc": 1774477258.390783,
-      "epoch_method": "derived:min(local_ts-device_ts)",
+      "epoch_method": "derived:time-events",
       "epoch_uncertainty_s": 0.0008,
       "coverage_local": [0.0, 303.72],
       "coverage_utc": [1774477258.39, 1774477562.11],

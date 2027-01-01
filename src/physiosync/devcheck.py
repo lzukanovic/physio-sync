@@ -3,6 +3,7 @@
 python -m physiosync.devcheck replay --seconds 30 [--speed 1]
 python -m physiosync.devcheck bitalino --address 98:D3:C1:FD:ED:B7 --channels 1 --seconds 60
 python -m physiosync.devcheck tobii --host tg03b-080203110741.local --seconds 60
+python -m physiosync.devcheck tobii-files --take b5afeb13   # repeat a failed download
 """
 
 from __future__ import annotations
@@ -15,11 +16,12 @@ from itertools import pairwise
 from statistics import median
 
 from physiosync import config
+from physiosync.adapters.tobii_files import compare, fetch_recording
 from physiosync.capture.session import SessionError, SessionManager
 from physiosync.capture.writer import raw_path
 
 
-async def run(configs: dict[str, dict], seconds: float) -> None:
+async def run(configs: dict[str, dict], seconds: float):
     settings = config.load()
     manager = SessionManager(settings.data_root, settings.reference_stream)
     take = await manager.start(configs)
@@ -29,6 +31,7 @@ async def run(configs: dict[str, dict], seconds: float) -> None:
     finally:  # Ctrl-C ends the capture early but keeps the take
         manifest = await manager.stop()
         report(take, manifest)
+    return take
 
 
 def report(take, manifest) -> None:
@@ -97,6 +100,32 @@ def report_segments(rows: list[dict], info, epochs: dict[int, float]) -> None:
         print(line)
 
 
+def device_files(take) -> bool:
+    """Download the SD files of a Tobii take and compare. A failure never touches the take."""
+    try:
+        print(f"SD files: {fetch_recording(take)}")
+    except (OSError, ValueError) as e:
+        print(f"SD files not downloaded: {e}")
+        print(f"Try again: python -m physiosync.devcheck tobii-files --take {take.name}")
+        return False
+    result = compare(take)
+    for seg, s in result["shift"].items():
+        print(
+            f"  segment {seg}: SD time = device_ts + {s['shift_s']:.6f} s, "
+            f"from {s['events']} events within {s['spread_s'] * 1e6:.0f} us"
+        )
+    for sid, r in result["streams"].items():
+        print(f"  {sid:<15} " + ", ".join(f"{k} {v}" for k, v in r.items()))
+    return True
+
+
+def find_take(data_root, name: str):
+    found = [p for p in (data_root / "takes").iterdir() if p.name.startswith(name)]
+    if len(found) != 1:
+        raise SystemExit(f"physiosync: {len(found)} takes start with {name!r}")
+    return found[0]
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="python -m physiosync.devcheck")
     sub = p.add_subparsers(dest="device", required=True)
@@ -111,7 +140,15 @@ def main() -> None:
     tobii.add_argument("--gaze-hz", type=int, default=100, choices=(50, 100))
     for s in (replay, bitalino, tobii):
         s.add_argument("--seconds", type=float, default=10.0)
+    again = sub.add_parser("tobii-files")
+    again.add_argument("--take", required=True, help="take UUID, or the start of it")
     a = p.parse_args()
+    if a.device == "tobii-files":
+        try:
+            root = config.load().data_root
+        except config.ConfigError as e:
+            raise SystemExit(f"physiosync: configuration error: {e}") from None
+        raise SystemExit(0 if device_files(find_take(root, a.take)) else 1)
     if a.device == "replay":
         configs = {aid: {"speed": a.speed} for aid in ("replay:bitalino", "replay:tobii")}
     elif a.device == "tobii":
@@ -119,7 +156,9 @@ def main() -> None:
     else:
         configs = {"bitalino": {"address": a.address, "channels": a.channels, "hz": a.hz}}
     try:
-        asyncio.run(run(configs, a.seconds))
+        take = asyncio.run(run(configs, a.seconds))
+        if "tobii" in configs:
+            device_files(take)
     except config.ConfigError as e:
         raise SystemExit(f"physiosync: configuration error: {e}") from None
     except (SessionError, ValueError) as e:

@@ -71,6 +71,30 @@ CLOSE_S = 2.0
 BEHIND_S = 3.0
 
 
+def _vector(data: dict, key: str, n: int = 3) -> list:
+    """The glasses leave out what they could not measure: nulls, never a dropped row."""
+    return list(data.get(key) or [None] * n)
+
+
+def gaze_values(data: dict) -> list:
+    """Values in GAZE_CHANNELS order. The live signal and the SD file use the same shape."""
+    row = [*_vector(data, "gaze2d", 2), *_vector(data, "gaze3d")]
+    for eye in (data.get("eyeleft") or {}, data.get("eyeright") or {}):
+        row += [*_vector(eye, "gazeorigin"), *_vector(eye, "gazedirection")]
+        row.append(eye.get("pupildiameter"))
+    return row
+
+
+def imu_values(data: dict) -> list[tuple[str, list]]:
+    """(stream, values) for each of the two sensor groups the sample carries."""
+    out = []
+    if data.get("accelerometer") or data.get("gyroscope"):
+        out.append((IMU, [*_vector(data, "accelerometer"), *_vector(data, "gyroscope")]))
+    if data.get("magnetometer"):
+        out.append((MAG, _vector(data, "magnetometer")))
+    return out
+
+
 class Segments:
     """One counter for all streams of the device, so they can never disagree about a segment.
 
@@ -393,20 +417,12 @@ class TobiiAdapter:
                 self._anomaly(GAZE, "callback_error", repr(e))
 
     def _gaze(self, t: float, local: float, data: dict) -> None:
-        left, right = data.get("eyeleft") or {}, data.get("eyeright") or {}
-        row = [*_vector(data, "gaze2d", 2), *_vector(data, "gaze3d")]
-        for eye in (left, right):
-            row += [*_vector(eye, "gazeorigin"), *_vector(eye, "gazedirection")]
-            row.append(eye.get("pupildiameter"))
-        self._sample(GAZE, t, local, row)
+        self._sample(GAZE, t, local, gaze_values(data))
         self._first_gaze.set()
 
     def _imu(self, t: float, local: float, data: dict) -> None:
-        if data.get("accelerometer") or data.get("gyroscope"):
-            row = [*_vector(data, "accelerometer"), *_vector(data, "gyroscope")]
-            self._sample(IMU, t, local, row)
-        if data.get("magnetometer"):
-            self._sample(MAG, t, local, _vector(data, "magnetometer"))
+        for sid, values in imu_values(data):
+            self._sample(sid, t, local, values)
 
     def _event(self, t: float, local: float, data: dict) -> None:
         sent = data.get("object")
@@ -525,8 +541,3 @@ class TobiiAdapter:
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
-
-
-def _vector(data: dict, key: str, n: int = 3) -> list:
-    """The glasses leave out what they could not measure: nulls, never a dropped row."""
-    return list(data.get(key) or [None] * n)

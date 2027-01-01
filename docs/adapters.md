@@ -143,10 +143,8 @@ API on the recording unit, accessed through **g3pylib**, pinned by commit to the
 lab's fork (see `CLAUDE.md`). Not the `tobii-research` package, which is for
 screen-based trackers.
 
-The timestamp rules below apply to whatever g3pylib surfaces from the signal
-body; if it exposes the raw `[timestamp, data]` array, the first element is the
-relative device timestamp described here. Verify this against `tobii-mvp` rather
-than assuming the library normalises it.
+g3pylib passes on the raw `[timestamp, data]` array of a signal; the first element is
+the relative device timestamp described here.
 
 Support discovery via Zeroconf
 (`_tobii-g3api._tcp`), mDNS (`<serial>.local`), the AP-mode fixed address
@@ -155,22 +153,66 @@ Support discovery via Zeroconf
 
 **Stream timestamps are relative, not absolute.** All streams share one physical
 clock and never drift against each other, but each API object computes its own
-zero at creation time. A gaze sample reads e.g. `681.751` — seconds since the
-stream was opened. Verified against `tobii-mvp` output: `DeviceTS` runs 0.80 →
-4.40 while `LocalTS` is a Unix epoch.
+zero at creation time, and the live stream can restart from zero during a take.
 
-Write both columns, as the MVP already does:
+**Four streams** (ADR 0017): `tobii.gaze`, `tobii.imu` (accelerometer, gyroscope),
+`tobii.mag` and `tobii.clock`. All carry:
 
-| Column      | How                                                               |
-| ----------- | ----------------------------------------------------------------- |
-| `device_ts` | the stream's own timestamp. **Canonical after epoch correction.** |
-| `local_ts`  | `time.time()` on message arrival. Used only to derive the epoch.  |
+| Column      | How                                                                          |
+| ----------- | ---------------------------------------------------------------------------- |
+| `device_ts` | the stream's own timestamp. **Canonical, together with `segment`.**            |
+| `local_ts`  | `time.time()` on message arrival. Diagnostic only: it includes the live delay. |
+| `segment`   | 0, then one more each time the live stream restarts from zero.                 |
 
-**Epoch derivation (post-stop job).** Take `min(local_ts − device_ts)` over the
-stream, or the median after discarding the first second. Do not use the first
-sample: measured data shows the opening burst gives 258.4985 while the settled
-value is 258.3914, a 100 ms error, and the full-file spread is ~1.5 s. Write the
-result to the manifest as the stream epoch; absolute time is `epoch + device_ts`.
+**Epoch derivation (post-stop job), ADR 0018.** From time events, per segment. The
+adapter sends a `host-clock` event at the start, every 10 s, at once after a restart
+and before stopping. `tobii.clock` has one row per event that came back live: its
+`device_ts`, and `host_before` and `host_after` around the request. The epoch of a
+segment is fitted from those pairs. The same events in `eventdata.gz` place the SD
+recording on host time. `min(local_ts − device_ts)` is superseded: it includes the
+live delay, which changes between takes.
+
+**Live delay and zero, all takes so far.** "Live to SD" is what must be added to live
+`device_ts` to get the SD recording's time. Delay is the median for gaze, measured with
+the time events.
+
+| Date | Take or recording | Segment | Gaze delay | Live to SD |
+| --- | --- | --- | --- | --- |
+| 2026-12-31 | glasses `0e1735e9` (prototype) | 0 | 1.032 s | 0 s |
+| | | 1 | 0.114 s | 270.328 s |
+| 2027-01-01 | glasses `689c5601` (probe) | 0 | 1.045 s | 0 s |
+| | | 1 | 0.113 s | 26.629 s |
+| 2027-01-01 | take `b5afeb13` | 0 | 1.024 s | 0 s |
+| 2027-01-01 | take `706c5b51` | 0 | 0.079 s | 1.063 s |
+
+- Neither value may be assumed: both differ between takes without any restart.
+- So far the delay is about 1 s when both share a zero and about 0.1 s when they do
+  not. The cause is unknown.
+
+**Keepalive.** One `rudimentary!keepalive` keeps the signals flowing for 6 s. When the
+probe withheld it, the samples stopped about 6.5 s after the last one, without any
+error, and restarted from zero when it was sent again. The adapter sends one every 2 s
+without waiting for the reply, with at most 3 unanswered.
+
+**Deadlines.** Never put `asyncio.wait_for` around a g3pylib request: a reply that
+arrives afterwards ends the library's receiver, and every later call hangs. Only the
+live signals and the keepalive use g3pylib; the rest is plain HTTP with a socket timeout.
+
+**Measured on the glasses, 2027-01-01** (firmware 2.3.4, Ethernet, Mac):
+
+| Check | Take | Result |
+| --- | --- | --- |
+| 60 s, not worn | `b5afeb13` | Gaze 99.82 Hz, IMU 121.08 Hz, magnetometer 9.75 Hz. No anomalies. |
+| 5 min, worn | `706c5b51` | Gaze 99.82 Hz, IMU 121.04 Hz, magnetometer 9.76 Hz. No anomalies. Gaze values in 96.4% of rows. |
+| Live against SD, both takes | both | Every live sample is on the SD card with the same values, and none is missing between the first and the last. |
+| Keepalive withheld for 12 s | glasses `689c5601` | Restart as on 2026-12-31. Events sent meanwhile reached only the SD recording. |
+
+- Gaps of up to 0.406 s in the magnetometer are in the SD files too: they come from the
+  device.
+- Gaze rows arrive without values when nobody wears the glasses.
+
+**Anomaly kinds:** `stream_restarted`, `no_data` (no gaze or IMU for more than 1 s),
+`connection_lost`, `clock_events_missing`, `recorder_still_running`, `callback_error`.
 
 **At connect:** read `system.ntp-is-synchronized`. If false, surface a prominent
 warning in the UI and tag the recording. Do not block, but do not let it pass
@@ -180,9 +222,10 @@ across the session, which is evaluation material.
 
 **Device-side recording.** Also call `recorder!start` / `recorder!stop`. After
 stopping, download the small files over HTTP (`recording.g3`, `gazedata.gz`,
-`imudata.gz`) via `recordings/<uuid>.http-path`. These are full-rate, written
-device-side, immune to WiFi loss, and carry `created` as an absolute UTC
-timestamp — a free cross-check on the live capture and on the derived epoch.
+`imudata.gz`, `eventdata.gz`) via `recordings/<uuid>.http-path`. These are full-rate,
+written device-side and immune to network loss. `created` in `recording.g3` is not a
+safe epoch: it was 1.033 s early on 2026-12-31. `python -m physiosync.devcheck
+tobii-files --take <uuid>` repeats a failed download and compares both recordings.
 **The scene video mp4 is deliberately not downloaded yet** (~1.2 GB for 30 min);
 it is deferred to the playback phase. Everything else about this path is built now.
 
@@ -190,8 +233,8 @@ Live scene video is WebRTC for operator monitoring only, never stored. Call
 `webrtc/<uuid>!keep-alive` at least every 5 s or the session terminates at 20 s.
 
 Gaze runs 50 or 100 Hz (configurable on 100 Hz units); IMU accelerometer and
-gyroscope ~100 Hz nominal (measured ~121 Hz); magnetometer ~10 Hz. IMU samples
-may contain readings from only some sensors — write nulls, do not drop the row.
+gyroscope ~100 Hz nominal (measured ~121 Hz); magnetometer ~10 Hz. Values the glasses
+could not measure are nulls; the row is never dropped.
 
 ---
 

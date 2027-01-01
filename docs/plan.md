@@ -51,6 +51,9 @@ and IMU, storing `device_ts` and `local_ts`. NTP check and warning tag.
 `system.time` at start and stop. `recorder!start`/`stop` on the device. WebRTC
 live preview. Calibration workflow.
 
+Built in Task 02b except discovery, the WebRTC preview and the calibration screen, which
+remain to be done.
+
 **2c — SCANeR.** Post-hoc log import first. Blocked on specifics from the lab;
 does not block any other phase.
 
@@ -59,10 +62,31 @@ and no unexplained gaps.
 
 ## Phase 3 — Post-stop job, sync, export
 
-Runs on stop. JSONL to Parquet. Derived columns (`t_endanchored` for BITalino).
+Runs on stop. JSONL to Parquet. Derived columns for BITalino (below).
 Tobii epoch derivation. Download of the small device-side Tobii files.
 Alignment of every stream onto `reference_stream`. Quality report. Export
 endpoints: Parquet and CSV, synced and raw, full axis and trimmed.
+
+**BITalino time columns.** `t = t_start + nSeq / f` can be wrong in two separate ways, and
+each derived column addresses one of them:
+
+| Column | Start | Rate | Used for |
+| --- | --- | --- | --- |
+| `t` | `t_start`, a lower bound | nominal | as captured and as defined in the thesis; never changed |
+| `t_corrected` | `t_start + d` | nominal | alignment onto the reference stream |
+| `t_endanchored` | `t_start`, as in `t` | stretched so that the last sample falls on `t_end` | the accuracy comparison in the thesis only |
+
+- `d = min(arrival_ts − t)` over the samples that arrive in the first 60 s after `t_start`,
+  or all of them in a shorter take. Always this window, so that `d` does not depend on
+  take length or drift. It was 42 to 69 ms in six takes.
+- `t_corrected` is the upper bound of the sample time, `t` the lower one. Store `d` in the
+  manifest as the uncertainty of the BITalino start: the error of `t_corrected` is between
+  0 and `d`, always towards too late.
+- The taps favour the upper bound, not conclusive
+  (`docs/measurements/2027-01-01-tap-offsets.md`), so `t` stays available for comparison.
+- The two corrections are not combined. The measured rate is within 3 ppm of nominal over
+  30 min (about 5 ms), and `t_end` is an arrival time, so end anchoring puts the delivery
+  delay of the last sample into the rate.
 
 Reference: `../EDA-Bitalino-Tobii-Example-2/make_all_figures.py`. That script
 was run and produced the figures in the thesis, and it is the source of every
@@ -98,7 +122,8 @@ needed for it is already in place by then.
 ## Phase 6 — Hardening
 
 30-minute unattended run. Bluetooth disconnect and reconnect. Periodic flush so a
-crash costs seconds, not the take. Disk space guard. Windows specifics: disable
+crash costs seconds, not the take. Finalise the manifest of a take left open by a crash
+(ADR 0019). Disk space guard. Windows specifics: disable
 sleep and USB selective suspend. Packaging and the lab install procedure.
 
 ---
@@ -109,33 +134,13 @@ sleep and USB selective suspend. Packaging and the lab install procedure.
   depends on `simp16/glasses3-pylib` at a single commit — one person's account,
   and the entire Tobii path rests on it. Same commit, own remote. Do before the
   first real measurement session.
-- **Tobii IMU is mixed-rate with nulls** (accel/gyro ~120 Hz, magnetometer ~10 Hz,
-  interleaved row by row, each null in the other's columns). Phase 3 resampling onto
-  the reference axis cannot treat it as one uniform stream: split it per sensor, or
-  resample per channel over that channel's non-null rows. The live feed already
-  decimates per channel for the same reason (ADR 0015). The exploratory analysis
-  (`fig_imu_spectrum`, the decimation figure) knew this; the platform must too.
-  Settled by the original 7 s capture (`tobii_imu_20260325_231244.csv`): the device
-  samples the magnetometer evenly (101.6 ms median `DeviceTS` gap, none under 5 ms). Arrival batching is a
-  transport artefact and belongs in `local_ts` only (`fixtures/README.md`).
-- **Real Tobii IMU breaks "every timestamp column strictly increasing".**
-  Magnetometer arrives in batches covering ~800 ms of device time, so in arrival
-  order `device_ts` jumps backwards at each batch (8 inversions of 1.35–1.48 s in
-  930 rows in the original capture). The fixture satisfies the invariant only because it was
-  idealised, so the golden-file test's assertion will fail against the real
-  adapter. Decide in Phase 2b: the Tobii adapter sorts each batch by `device_ts`
-  before emitting (clean, delays delivery slightly), or the invariant is relaxed to
-  `device_ts` strictly increasing per stream with `local_ts` allowed to interleave.
 - SCANeR: what its log's timestamp column is, and whether a REST extension exists.
 - Whether the PLUX SDK unwraps a 4-bit `nSeq` internally, which would hide losses of
   exact multiples of 16. `nSeq` as delivered does not wrap (`docs/adapters.md`).
-- Whether Tobii device clock and host clock agree on the length of a second over
-  a long capture — decides whether the epoch is a constant or a linear fit.
-  Requires one 10-minute capture.
 - **Host wall-clock corrections during a take.** `arrival_ts`, `local_ts` and
   `t_start` come from `time.time()`, which NTP may step or slew mid-recording. A
-  step would bias the Tobii epoch (`min(local_ts − device_ts)` picks one side of
-  it) and the `system.time` drift measurement, which uses the host as its ruler.
+  step would shift the Tobii time events after it (ADR 0018) and the `system.time`
+  drift measurement, which uses the host as its ruler.
   BITalino `t` is exposed only through `t_start`. Nothing currently detects this.
   Cheapest detection: record `time.time() − time.monotonic()` at start and stop
   (manifest, flag in the quality report above a threshold); sampling it

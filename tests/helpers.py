@@ -14,8 +14,9 @@ FILES = {
     "bitalino.main": "bitalino.csv",
     "tobii.gaze": "tobii_gaze.csv",
     "tobii.imu": "tobii_imu.csv",
+    "tobii.mag": "tobii_imu.csv",
 }
-COUNTS = {"bitalino.main": 18000, "tobii.gaze": 17878, "tobii.imu": 23481}
+COUNTS = {"bitalino.main": 18000, "tobii.gaze": 17878, "tobii.imu": 21708, "tobii.mag": 1773}
 BOTH = ("replay:bitalino", "replay:tobii")
 ABSOLUTE = {"arrival_ts", "local_ts"}  # recorded value + one constant shift per device (ADR 0009)
 
@@ -25,6 +26,17 @@ def fixture_csv(name: str) -> tuple[list[str], list[list[str]]]:
     with open(FIXTURE / name, newline="") as f:
         rows = list(csv.reader(line for line in f if line.strip() and not line.startswith("#")))
     return [_column(h) for h in rows[0]], rows[1:]
+
+
+def fixture_stream(sid: str) -> tuple[list[str], list[list[str]]]:
+    """``fixture_csv`` for one stream: the IMU file holds two, told apart by their empty cells."""
+    names, rows = fixture_csv(FILES[sid])
+    if sid in ("tobii.imu", "tobii.mag"):
+        mag = sid == "tobii.mag"
+        keep = [j for j, n in enumerate(names) if j < 2 or n.startswith("mag_") == mag]
+        rows = [[r[j] for j in keep] for r in rows if bool(r[-1]) == mag]
+        names = [names[j] for j in keep]
+    return names, rows
 
 
 def read_jsonl(take: Path, sid: str) -> list[dict]:

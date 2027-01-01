@@ -27,14 +27,18 @@ from physiosync.adapters.base import (
 DEFAULT_DIR = Path(__file__).resolve().parents[3] / "fixtures" / "live-capture"
 BITALINO_HZ = 100.0
 
-# device -> stream id -> fixture file
+# device -> stream id -> (fixture file, channel prefixes to take; () for all)
 FILES = {
-    "bitalino": {"bitalino.main": "bitalino.csv"},
-    "tobii": {"tobii.gaze": "tobii_gaze.csv", "tobii.imu": "tobii_imu.csv"},
+    "bitalino": {"bitalino.main": ("bitalino.csv", ())},
+    "tobii": {
+        "tobii.gaze": ("tobii_gaze.csv", ()),
+        "tobii.imu": ("tobii_imu.csv", ("accel_", "gyro_")),
+        "tobii.mag": ("tobii_imu.csv", ("mag_",)),
+    },
 }
 # (pacing column, absolute host-clock column) per device, in emitted names.
 CLOCKS = {"bitalino": ("arrival_ts", "arrival_ts"), "tobii": ("device_ts", "local_ts")}
-TIMING = {"t", "arrival_ts", "nseq", "device_ts", "local_ts"}
+TIMING = {"t", "arrival_ts", "nseq", "device_ts", "local_ts", "segment"}
 RENAME = {
     "Sequence": "nseq",
     "Timestamp": "arrival_ts",
@@ -72,16 +76,35 @@ def _read_csv(path: Path) -> dict[str, list]:
     return dict(zip(names, cols))
 
 
+def _select(cols: dict[str, list], prefixes: tuple[str, ...]) -> dict[str, list]:
+    """One sensor's columns, and the rows that carry any of them."""
+    if not prefixes:
+        return cols
+    chans = [c for c in cols if c.startswith(prefixes)]
+    keep = [
+        i for i, row in enumerate(zip(*(cols[c] for c in chans))) if any(v is not None for v in row)
+    ]
+    return {c: [v[i] for i in keep] for c, v in cols.items() if c in TIMING or c in chans}
+
+
 class _Stream:
     def __init__(self, stream_id: str, cols: dict[str, list], pace_col: str) -> None:
         self.cols = cols
         self.pace = cols[pace_col]
         bitalino = stream_id == "bitalino.main"
+        if not bitalino:  # as the live adapter writes it; the recordings have no restart
+            n = len(self.pace)
+            timing = {c: v for c, v in cols.items() if c in TIMING}
+            self.cols = cols = {
+                **timing,
+                "segment": [0] * n,
+                **{c: v for c, v in cols.items() if c not in TIMING},
+            }
         self.spec = StreamSpec(
             id=stream_id,
             columns=("t", *cols) if bitalino else tuple(cols),
             channels=tuple(c for c in cols if c not in TIMING),
-            nominal_hz=BITALINO_HZ if bitalino else 100.0,
+            nominal_hz=BITALINO_HZ if bitalino else 10.0 if stream_id == "tobii.mag" else 100.0,
             time_column="t" if bitalino else "device_ts",
             time_is_utc=bitalino,
         )
@@ -103,9 +126,11 @@ class ReplayAdapter:
     def _load(self, directory: Path) -> None:
         pace_col, abs_col = CLOCKS[self._device]
         self._dir = directory
+        files = FILES[self._device]
+        csvs = {name: _read_csv(directory / name) for name, _ in files.values()}
         self._streams = [
-            _Stream(sid, _read_csv(directory / name), pace_col)
-            for sid, name in FILES[self._device].items()
+            _Stream(sid, _select(csvs[name], prefixes), pace_col)
+            for sid, (name, prefixes) in files.items()
         ]
         self.streams = [s.spec for s in self._streams]
         # One origin per device so streams sharing a device clock keep their relative offset.

@@ -72,7 +72,7 @@ after the IMU, not the 0.21 s ADR 0009 quotes for the earlier file.
 increasing. Each magnetometer batch covers ~800 ms of device time, so rows
 written in arrival order make `DeviceTS` jump backwards at every batch: the
 original 7 s capture has 8 such inversions in 930 rows, each 1.35–1.48 s. See
-`docs/plan.md`.
+`docs/decisions/0017-tobii-streams-and-segments.md`.
 
 **Sample values repeat on a cycle.** Fine for timing and plumbing; nothing about
 signal content should be concluded from this fixture.

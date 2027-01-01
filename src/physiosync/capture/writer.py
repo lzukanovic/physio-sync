@@ -43,6 +43,10 @@ class Writer:
         self.first: dict[str, float] = {}
         self.last: dict[str, float] = {}
         """First and last value of each stream's ``time_column``."""
+        self.segments: dict[str, dict[int, list]] = {
+            s.id: {} for s in streams if "segment" in s.columns
+        }
+        """Stream -> segment -> [first time, last time, samples]."""
         self.error: BaseException | None = None
         self.late_batches = 0
         self._thread = threading.Thread(target=self._run, name="writer", daemon=True)
@@ -104,6 +108,11 @@ class Writer:
             tc = self._specs[sid].time_column
             self.first.setdefault(sid, batch.columns[tc][0])
             self.last[sid] = batch.columns[tc][-1]
+            if sid in self.segments:
+                for seg, t in zip(batch.columns["segment"], batch.columns[tc]):
+                    s = self.segments[sid].setdefault(seg, [t, t, 0])
+                    s[1] = t
+                    s[2] += 1
 
     def _flush(self) -> None:
         for f in self._files.values():

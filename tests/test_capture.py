@@ -6,10 +6,10 @@ import zlib
 from itertools import pairwise
 
 import pytest
-from helpers import ABSOLUTE, BOTH, COUNTS, FILES, fixture_csv, read_jsonl, strictly_increasing
+from helpers import ABSOLUTE, BOTH, COUNTS, FILES, fixture_stream, read_jsonl, strictly_increasing
 
 from physiosync.adapters import ADAPTERS
-from physiosync.adapters.base import DeviceStatus, SampleBatch, StopInfo, StreamSpec
+from physiosync.adapters.base import DeviceStatus, SampleBatch, StopInfo, StreamEpochs, StreamSpec
 from physiosync.capture.session import SessionError, SessionManager
 from physiosync.capture.writer import Writer, raw_path
 from physiosync.store.manifest import read_manifest
@@ -37,10 +37,12 @@ def test_golden_file(tmp_path):
     out = {sid: read_jsonl(take, sid) for sid in FILES}
 
     # Exactly the fixture's samples, in order, every column.
-    for sid, name in FILES.items():
-        names, rows = fixture_csv(name)
+    for sid in FILES:
+        names, rows = fixture_stream(sid)
         assert len(out[sid]) == len(rows) == COUNTS[sid]
-        expected_keys = (["t"] if sid == "bitalino.main" else []) + names
+        expected_keys = (
+            ["t", *names] if sid == "bitalino.main" else [*names[:2], "segment", *names[2:]]
+        )
         assert list(out[sid][0]) == expected_keys
         for j, col in enumerate(names):
             got = [o[col] for o in out[sid]]
@@ -71,8 +73,10 @@ def test_golden_file(tmp_path):
     assert b.epoch_utc == t0
     assert 0 <= t0 - m.started_utc < 0.1  # the adapter's own t_start, just after the session's
     assert b.coverage_local == b.coverage_utc == (t0, bita[-1]["t"])
-    for sid in ("tobii.gaze", "tobii.imu"):
-        s, (_, rows) = m.streams[sid], fixture_csv(FILES[sid])
+    for sid in ("tobii.gaze", "tobii.imu", "tobii.mag"):
+        s, (_, rows) = m.streams[sid], fixture_stream(sid)
+        assert [(x.segment, x.n_samples) for x in s.segments] == [(0, COUNTS[sid])]
+        assert s.segments[0].coverage_local == s.coverage_local
         assert s.source == "replay:tobii" and s.epoch_utc is None
         assert s.coverage_local == (float(rows[0][0]), float(rows[-1][0]))
         assert s.coverage_utc is None  # needs the epoch, derived post-stop (Phase 3)
@@ -176,3 +180,48 @@ def test_writer_is_readable_before_close_and_ignores_late_batches(tmp_path):
     assert (w.first, w.last) == ({"s.x": 1.5}, {"s.x": 2.5})
     with pytest.raises(FileExistsError):  # a closed capture file is never reopened
         Writer(tmp_path, [spec])
+
+
+def test_segments_stop_info_and_streams_without_channels(tmp_path):
+    """A restarted stream has no single coverage; what stop() learned reaches the manifest."""
+    cols = ("device_ts", "segment", "v")
+
+    class Restarting:
+        id = "dev"
+        streams = (
+            StreamSpec(id="dev.x", columns=cols, channels=("v",), time_column="device_ts"),
+            StreamSpec(id="dev.clock", columns=cols[:2], time_column="device_ts"),
+        )
+
+        async def configure(self, cfg):
+            pass
+
+        async def probe(self):
+            return DeviceStatus(connected=True, info={"serial": "S"})
+
+        async def start(self, sink):
+            sink(
+                SampleBatch("dev.x", {"device_ts": [266.0, 267.0], "segment": [0, 0], "v": [1, 2]})
+            )
+            sink(SampleBatch("dev.x", {"device_ts": [0.5], "segment": [1], "v": [3]}))
+            sink(SampleBatch("dev.clock", {"device_ts": [0.6], "segment": [1]}))
+            return StreamEpochs({"dev.x": None, "dev.clock": None})
+
+        async def stop(self):
+            return StopInfo(0.0, {"dev.x": 3, "dev.clock": 1}, info={"recording_uuid": "U"})
+
+    async def go():
+        mgr = SessionManager(tmp_path, "dev.x", {"dev": Restarting})
+        await mgr.start({"dev": {}})
+        assert set(mgr.live.tick()["streams"]) == {"dev.x"}
+        return await mgr.stop()
+
+    m = asyncio.run(go())
+    x, clock = m.streams["dev.x"], m.streams["dev.clock"]
+    assert x.coverage_local is None and x.coverage_utc is None
+    assert [(s.segment, s.coverage_local, s.n_samples) for s in x.segments] == [
+        (0, (266.0, 267.0), 2),
+        (1, (0.5, 0.5), 1),
+    ]
+    assert clock.coverage_local == (0.6, 0.6) and clock.segments[0].segment == 1
+    assert m.device_info == {"dev": {"serial": "S", "recording_uuid": "U"}}

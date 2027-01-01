@@ -33,6 +33,9 @@ glasses on Ethernet. Measured results; analysis done once, not yet in code.
 - Before the restart, live `device_ts` equals the SD recording's timestamp exactly
   (the prototype starts `recorder!start` first). After it, the two differ by
   270.328 s.
+  **Corrected 2027-01-01:** the shared zero held for this take only. In take `706c5b51`
+  live and SD time differ by 1.063 s from the start, without a restart. All takes are
+  compared in `docs/adapters.md`.
 - All 100,580 valid live gaze samples were found in the SD recording by content.
 - IMU timestamps run backwards in the SD file too, so the inversions come from the
   device, not from network delivery.

@@ -9,7 +9,7 @@ import pytest
 from helpers import ABSOLUTE, BOTH, COUNTS, FILES, fixture_csv, read_jsonl, strictly_increasing
 
 from physiosync.adapters import ADAPTERS
-from physiosync.adapters.base import DeviceStatus, SampleBatch, StreamSpec
+from physiosync.adapters.base import DeviceStatus, SampleBatch, StopInfo, StreamSpec
 from physiosync.capture.session import SessionError, SessionManager
 from physiosync.capture.writer import Writer, raw_path
 from physiosync.store.manifest import read_manifest
@@ -142,16 +142,19 @@ def test_failed_adapter_start_stops_the_others_and_deletes_the_take(tmp_path):
             raise RuntimeError("device gone")
 
         async def stop(self):
-            raise AssertionError("never started, never stopped")
+            stopped.append(self.id)
+            return StopInfo(0.0, {})
 
+    stopped = []
     replay = ADAPTERS["replay:bitalino"]()
 
     async def go():
         mgr = SessionManager(tmp_path, "x", {"replay:bitalino": lambda: replay, "broken": Broken})
-        with pytest.raises(RuntimeError, match="device gone"):
+        with pytest.raises(SessionError, match="broken: device gone"):
             await mgr.start({"replay:bitalino": {}, "broken": {}})
         assert not mgr.recording
         assert replay._task is None  # stopped
+        assert stopped == ["broken"]  # its probe may hold a connection (ADR 0016)
 
     asyncio.run(go())
     assert list((tmp_path / "takes").iterdir()) == []

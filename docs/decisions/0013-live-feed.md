@@ -75,6 +75,10 @@ A real device has no catch-up: BITalino produces at 100 Hz whatever happens
 downstream, so there a stalled sink would delay the writers and show in wall
 time. Re-run the wall-time comparison against real hardware in Phase 2a.
 
+**Note (2027-01-01): done on the BITalino.** 60 s with a WebSocket client that never
+reads gave the same sample count, duration and longest arrival gap as 60 s without a
+client (`docs/adapters.md` → BITalino, takes `2b50420a` and `533b01ee`).
+
 **Note (2026-10-11): `reset(specs)` / `end()` are a deliberate pair.** Every take starts
 with `reset` and ends with `end`, so the feed's take lifecycle reads as one start/stop
 pair in the session manager. `end()` is one assignment with one caller and simplicity

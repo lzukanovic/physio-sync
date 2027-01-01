@@ -127,7 +127,8 @@ sleep and USB selective suspend. Packaging and the lab install procedure.
   before emitting (clean, delays delivery slightly), or the invariant is relaxed to
   `device_ts` strictly increasing per stream with `local_ts` allowed to interleave.
 - SCANeR: what its log's timestamp column is, and whether a REST extension exists.
-- Whether `nSeq` wraps under the PLUX SDK (settle in 2a by measurement).
+- Whether the PLUX SDK unwraps a 4-bit `nSeq` internally, which would hide losses of
+  exact multiples of 16. `nSeq` as delivered does not wrap (`docs/adapters.md`).
 - Whether Tobii device clock and host clock agree on the length of a second over
   a long capture — decides whether the epoch is a constant or a linear fit.
   Requires one 10-minute capture.

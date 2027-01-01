@@ -7,7 +7,18 @@ distribution, so they are committed here and loaded by the BITalino adapter.
 - **Commit:** `6d5a2059a1da220a6db712fbf283b36c93c948c3` (2025-10-29,
   "Inclusion of support to Python 3.13 (Windows 64 bits)"), the last commit
   touching `PLUX-API-Python3/`
-- **Copied unmodified:** the kept folders are byte-identical to upstream at that commit.
+- **Contents unmodified:** the kept files are byte-identical to upstream at that commit.
+- **File mode changed:** upstream's `bth_macprocess` is not executable. The SDK spawns
+  it, and without the mode bit connecting fails with "The communication port could not
+  be initialized" (confirmed for `M1_310`, 2027-01-01). Both Mac copies are committed
+  as 755.
+
+## Known hazard on macOS
+
+On every connect the SDK runs `kill -9 $(ps aux | grep -w 'bth_macprocess <MAC>' | head -1)`,
+which passes the whole `ps` line to `kill`, so its CPU, memory and time columns are
+tried as process ids too. It could in principle kill an unrelated process. It is inside
+the binary and cannot be fixed here. The string is in the Mac binary; Windows was not checked.
 
 ## Kept folders
 

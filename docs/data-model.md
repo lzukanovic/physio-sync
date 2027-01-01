@@ -177,7 +177,8 @@ rate, gap list (start, duration, samples missing), duplicate/out-of-order count.
 
 BITalino: `nSeq` continuity violations with magnitudes, ambiguous wrap boundaries
 if wrapping is observed, actual rate from `(N−1)/(t_end − t_start)` vs nominal,
-and max divergence between `t` and `t_endanchored`.
+max divergence between `t` and `t_endanchored`, and the distance `d` between `t` and
+`t_corrected` (`docs/plan.md`, Phase 3).
 
 Tobii: derived epoch and its uncertainty, `system.time` vs host clock at start and
 at stop (offset and drift), `ntp-is-synchronized` at connect, valid-gaze fraction,

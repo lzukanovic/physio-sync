@@ -108,9 +108,9 @@ Write the results into `docs/adapters.md` with date and take UUID.
 2. First a 90 s rehearsal of `devcheck both`, with taps and download; fix what fails.
    Then `devcheck both`, 30 minutes, with **exactly five** one-second taps of the PPG clip
    on the frame at the start and five at the end. Main evaluation recording.
-3. Two takes of 5 minutes with both devices and five taps each, to measure tap accuracy
-   with both the ~1 s and the ~0.1 s live delay, if both turn up. That the delay differs
-   between takes is already shown (`docs/adapters.md`).
+3. Four takes of 60 s with both devices and five taps per cue, instead of two of 5 minutes,
+   because each restarts the BITalino. Done on 2027-01-01
+   (`docs/measurements/2027-01-01-tap-offsets.md`).
 4. Withhold the keepalive: done with a probe on 2027-01-01, the stream restarts.
 5. Unplug the cable for 5 s, 15 s and 60 s (15 s should cause a restart): what the take, the SD recording and
    `stop()` do.

@@ -87,7 +87,8 @@ up to 3 times (ADR 0016).
 **End-anchored timestamps are not written at capture time.** The variant
 `t_start + nSeq · (t_end − t_start)/(N−1)` is derived in the post-stop job into
 the Parquet file as `t_endanchored`, so the accuracy comparison runs off archived
-recordings rather than needing fresh captures.
+recordings rather than needing fresh captures. It corrects the rate; `t_corrected`, also
+derived there, corrects the start (`docs/plan.md`, Phase 3).
 
 **Sequence continuity.** `nSeq` must increase by exactly 1 per frame. Every other
 step is recorded as an `nseq_gap` anomaly with its size. The SDK's counter does not
@@ -187,6 +188,10 @@ the time events.
 | 2027-01-01 | take `497e7774` (12 s) | 0 | 1.039 s | 0 s |
 | 2027-01-01 | take `2e79b7a0` | 0 | 1.043 s | 0 s |
 | 2027-01-01 | take `39675397` (30 min) | 0 | 0.080 s | 1.048 s |
+| 2027-01-01 | take `3c73370e` | 0 | 0.078 s | 1.057 s |
+| 2027-01-01 | take `622679db` | 0 | 0.080 s | 1.040 s |
+| 2027-01-01 | take `125fb5b5` | 0 | 0.081 s | 1.090 s |
+| 2027-01-01 | take `c28a5da8` | 0 | 0.081 s | 1.046 s |
 
 - Neither value may be assumed: both differ between takes without any restart.
 - So far the delay is about 1 s when both share a zero and about 0.1 s when they do
@@ -209,7 +214,8 @@ live signals and the keepalive use g3pylib; the rest is plain HTTP with a socket
 | 5 min, worn | `706c5b51` | Gaze 99.82 Hz, IMU 121.04 Hz, magnetometer 9.76 Hz. No anomalies. Gaze values in 96.4% of rows. |
 | 90 s with BITalino, five taps of the PPG clip on the frame at the start and five later | `2e79b7a0` | No anomalies, nothing missing from either device. All ten taps show in the accelerometer. In nine the PPG reaches 0 within 75 ms of it, 75 ms before to 10 ms after, median 35 ms before; in the other, 249 ms after. |
 | **30 min with BITalino**, worn, five taps at the start and five at the end | `39675397` | Nothing missing from either device, one segment. Gaze 99.82 Hz, values in 98.1% of rows. One stall: 1.13 s without gaze at 190 s, after which all of it arrived. |
-| Live against SD | all five takes | Every live sample is on the SD card with the same values, and none is missing between the first and the last. |
+| Four takes of 60 s with BITalino and taps, BITalino restarted each time | `3c73370e`, `622679db`, `125fb5b5`, `c28a5da8` | No anomalies, nothing missing. |
+| Live against SD | all nine takes | Every live sample is on the SD card with the same values, and none is missing between the first and the last. |
 | Keepalive withheld for 12 s | glasses `689c5601` | Restart as on 2026-12-31. Events sent meanwhile reached only the SD recording. |
 
 **Taps of the PPG clip on the frame**, placed by the time events (Tobii) and `nSeq` (BITalino).
@@ -217,20 +223,30 @@ Offset is when the PPG first reaches 0, relative to the accelerometer passing 1 
 sample; negative means the PPG is earlier.
 
 BITalino `t` is a lower bound: `t_start` is taken before the start command is sent, so the
-first sample is taken later. `min(arrival_ts − nSeq / f)` is an upper bound for the time of
+first sample is taken later. `min(arrival_ts − nSeq / f)`, over the first 60 s, is an upper bound for the time of
 the first sample, since no sample arrives before it is taken. The true offset lies between
 the two columns. `t` is written as the lower bound.
 
 | Take | Live delay | Taps | Distance between bounds | Median, lower bound | Median, upper bound |
 | --- | --- | --- | --- | --- | --- |
 | `2e79b7a0` | 1.043 s | 9 of 10 | 41.6 ms | −35 ms (−75 to +10) | +6 ms (−34 to +52) |
-| `39675397`, start | 0.080 s | 5 of 5 | 39.6 ms | −54 ms (−68 to +11) | −14 ms (−28 to +51) |
-| `39675397`, 29 min later | 0.080 s | 5 of 5 | 39.6 ms | −44 ms (−63 to +12) | −5 ms (−24 to +52) |
+| `39675397`, start | 0.080 s | 5 of 5 | 45.9 ms | −54 ms (−68 to +11) | −8 ms (−22 to +57) |
+| `39675397`, 29 min later | 0.080 s | 5 of 5 | 45.9 ms | −44 ms (−63 to +12) | +2 ms (−18 to +58) |
+| `3c73370e` | 0.078 s | 6 of 10 | 58.5 ms | −47 ms (−60 to +8) | +11 ms (−2 to +67) |
+| `622679db` | 0.080 s | 8 of 10 | 68.5 ms | −69 ms (−78 to −58) | −1 ms (−10 to +10) |
+| `125fb5b5` | 0.081 s | 10 of 10 | 44.8 ms | −47 ms (−64 to −3) | −2 ms (−19 to +42) |
+| `c28a5da8` | 0.081 s | 8 of 10 | 49.1 ms | −36 ms (−64 to +59) | +13 ms (−15 to +109) |
 
 - **The +10 ms of the 2026-12-31 capture used the upper bound.** Compare it with the last
   column only, not with the lower bound.
-- The distance is the smallest over the whole take. In `39675397` it falls from 42.3 ms in
-  the first quarter to 39.6 ms in the last, as the clocks drift apart.
+- **The spread between takes favours the upper bound, not conclusive**: the standard
+  deviation of the six take medians is 7.0 ms, against 12.2 ms for the lower bound. It is
+  smaller in 89 to 100% of resamplings, depending on the detection settings, but not
+  without `622679db` (7.4 against 6.7 ms).
+- Settings, every excluded tap and the full output:
+  `docs/measurements/2027-01-01-tap-offsets.md`.
+- The minimum is taken over the first 60 s of arrivals, so that it does not depend on take
+  length or clock drift. Over the whole of `39675397` it would be 39.6 ms, not 45.9 ms.
 - The tenth tap in `2e79b7a0` is at +249 ms, with no clear PPG drop at contact.
 - The live delay differs by almost 1 s between these takes, the tap offset by about 15 ms.
   The time events remove the delay.

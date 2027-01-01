@@ -59,10 +59,31 @@ and no unexplained gaps.
 
 ## Phase 3 — Post-stop job, sync, export
 
-Runs on stop. JSONL to Parquet. Derived columns (`t_endanchored` for BITalino).
+Runs on stop. JSONL to Parquet. Derived columns for BITalino (below).
 Tobii epoch derivation. Download of the small device-side Tobii files.
 Alignment of every stream onto `reference_stream`. Quality report. Export
 endpoints: Parquet and CSV, synced and raw, full axis and trimmed.
+
+**BITalino time columns.** `t = t_start + nSeq / f` can be wrong in two separate ways, and
+each derived column addresses one of them:
+
+| Column | Start | Rate | Used for |
+| --- | --- | --- | --- |
+| `t` | `t_start`, a lower bound | nominal | as captured and as defined in the thesis; never changed |
+| `t_corrected` | `t_start + d` | nominal | alignment onto the reference stream |
+| `t_endanchored` | `t_start`, as in `t` | stretched so that the last sample falls on `t_end` | the accuracy comparison in the thesis only |
+
+- `d = min(arrival_ts − t)` over the samples that arrive in the first 60 s after `t_start`,
+  or all of them in a shorter take. Always this window, so that `d` does not depend on
+  take length or drift. It was 42 to 69 ms in six takes.
+- `t_corrected` is the upper bound of the sample time, `t` the lower one. Store `d` in the
+  manifest as the uncertainty of the BITalino start: the error of `t_corrected` is between
+  0 and `d`, always towards too late.
+- The taps favour the upper bound, not conclusive
+  (`docs/measurements/2027-01-01-tap-offsets.md`), so `t` stays available for comparison.
+- The two corrections are not combined. The measured rate is within 3 ppm of nominal over
+  30 min (about 5 ms), and `t_end` is an arrival time, so end anchoring puts the delivery
+  delay of the last sample into the rate.
 
 Reference: `../EDA-Bitalino-Tobii-Example-2/make_all_figures.py`. That script
 was run and produced the figures in the thesis, and it is the source of every

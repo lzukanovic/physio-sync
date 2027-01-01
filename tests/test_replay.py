@@ -6,7 +6,7 @@ import time
 from itertools import pairwise
 
 import pytest
-from helpers import fixture_csv, strictly_increasing
+from helpers import COUNTS, fixture_csv, fixture_stream, strictly_increasing
 
 from physiosync.adapters import ADAPTERS
 from physiosync.adapters.replay import ReplayAdapter
@@ -57,9 +57,9 @@ def test_bitalino_full_replay_is_exact():
 
 def test_tobii_full_replay_is_exact():
     batches, epochs, info = _replay("tobii", 0.5, speed=1000)
-    assert epochs.epochs == {"tobii.gaze": None, "tobii.imu": None}
-    for sid, name in (("tobii.gaze", "tobii_gaze.csv"), ("tobii.imu", "tobii_imu.csv")):
-        rows = fixture_csv(name)[1]
+    assert epochs.epochs == {"tobii.gaze": None, "tobii.imu": None, "tobii.mag": None}
+    for sid in epochs.epochs:
+        rows = fixture_stream(sid)[1]
         out = _concat(batches, sid)
         assert info.n_samples[sid] == len(rows)
         assert out["device_ts"] == [float(r[0]) for r in rows]
@@ -68,7 +68,7 @@ def test_tobii_full_replay_is_exact():
         assert list(out.values())[-1] == [float(r[-1]) if r[-1] else None for r in rows]
     # Gaze and IMU share one device clock and one shift: their local-device offset survives.
     gaze, imu = _concat(batches, "tobii.gaze"), _concat(batches, "tobii.imu")
-    g_rows, i_rows = fixture_csv("tobii_gaze.csv")[1], fixture_csv("tobii_imu.csv")[1]
+    g_rows, i_rows = fixture_stream("tobii.gaze")[1], fixture_stream("tobii.imu")[1]
     assert gaze["local_ts"][0] - imu["local_ts"][0] == pytest.approx(
         float(g_rows[0][1]) - float(i_rows[0][1]), abs=1e-6
     )
@@ -126,7 +126,9 @@ def test_seek_skips_recording_prefix():
 def test_stop_is_safe_before_start_and_mid_run():
     async def go():
         a = ReplayAdapter("tobii")
-        assert (await a.stop()).n_samples == {"tobii.gaze": 0, "tobii.imu": 0}
+        assert (await a.stop()).n_samples == dict.fromkeys(
+            ("tobii.gaze", "tobii.imu", "tobii.mag"), 0
+        )
         await a.start(lambda b: None)
         await asyncio.sleep(1.0)  # gaze starts 0.78 s after IMU's first (mag) row
         first = await a.stop()
@@ -153,7 +155,7 @@ def test_long_full_realtime_replay():
 
     got, infos = asyncio.run(go())
     counts = {k: v for i in infos for k, v in i.n_samples.items()}
-    assert counts == {"bitalino.main": 18000, "tobii.gaze": 17878, "tobii.imu": 23481}
+    assert counts == COUNTS
 
     bita = [
         (w, ts) for w, b in got if b.stream_id == "bitalino.main" for ts in b.columns["arrival_ts"]

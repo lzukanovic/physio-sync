@@ -38,7 +38,8 @@ Rules that hold for every adapter, without exception:
 
 `StreamEpochs` maps each stream to its absolute epoch in UTC seconds, or `None`
 if the epoch must be derived post-hoc (Tobii). `StopInfo` carries stop wall-clock
-time, sample counts, and anomalies.
+time, sample counts, anomalies, and `info`: what is known only after the capture, merged
+into the manifest's `device_info`.
 
 ---
 
@@ -248,7 +249,8 @@ recorded in `docs/decisions/0009-replay-per-device-rebasing.md`.
 
 **One adapter per device, emitting the live stream ids.** `replay:bitalino` reads
 `bitalino.csv` and emits `bitalino.main`; `replay:tobii` reads `tobii_gaze.csv`
-and `tobii_imu.csv` and emits `tobii.gaze` and `tobii.imu`. File names are fixed;
+and `tobii_imu.csv` and emits `tobii.gaze`, `tobii.imu` and `tobii.mag`, with
+`segment` always 0 (ADR 0017). File names are fixed;
 `configure({"dir": ...})` points it at another directory of the same shape.
 Downstream code cannot tell replay from live.
 

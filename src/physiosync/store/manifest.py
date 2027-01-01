@@ -16,6 +16,14 @@ from physiosync.adapters.base import Anomaly
 SCHEMA_VERSION = 1
 
 
+class SegmentInfo(BaseModel):
+    """One run of a stream's own clock. A new one starts when the device restarts the stream."""
+
+    segment: int
+    coverage_local: tuple[float, float]
+    n_samples: int
+
+
 class StreamInfo(BaseModel):
     channels: list[str] = Field(default_factory=list)
     nominal_hz: float | None = None
@@ -26,7 +34,10 @@ class StreamInfo(BaseModel):
     epoch_method: str | None = None
     epoch_uncertainty_s: float | None = None
     coverage_local: tuple[float, float] | None = None
-    """First and last value of the stream's own time column (``t``, ``device_ts``)."""
+    """First and last value of the stream's own time column (``t``, ``device_ts``). Null if the stream
+    has several segments: each has its own zero, so one interval across them would be wrong."""
+    segments: list[SegmentInfo] = Field(default_factory=list)
+    """Per segment, for streams with a ``segment`` column. A segment without samples is absent."""
     coverage_utc: tuple[float, float] | None = None
     """``coverage_local`` in UTC: equal to it if that column is UTC, else needs ``epoch_utc``."""
     n_samples: int | None = None

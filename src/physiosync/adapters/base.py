@@ -93,6 +93,9 @@ class StopInfo:
     stopped_utc: float
     n_samples: dict[str, int]
     anomalies: tuple[Anomaly, ...] = ()
+    info: dict[str, Any] = field(default_factory=dict)
+    """Known only once capture ran, e.g. the UUID of the recording on the glasses. Merged into the
+    manifest's ``device_info`` for this adapter."""
 
 
 class SourceAdapter(Protocol):

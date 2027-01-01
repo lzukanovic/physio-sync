@@ -77,6 +77,22 @@ def test_sparse_channel_in_mixed_rate_stream_survives_decimation():
     assert all(b - a >= 1 / MAX_HZ - 1e-9 for a, b in pairwise(acc_t))
 
 
+@pytest.mark.parametrize("tick_between", [True, False])
+def test_stream_restarting_from_zero_keeps_showing(tick_between):
+    """A Tobii restart takes device_ts from e.g. 267 to 0: the feed froze until 267 came round again."""
+    feed = LiveFeed()
+    feed.reset([SPEC])
+    for i in range(50):
+        feed.put(SampleBatch("s.x", {"t": [267 + i / 100], "v": [i]}))
+    if tick_between:
+        feed.tick()
+    for i in range(50):
+        feed.put(SampleBatch("s.x", {"t": [i / 100], "v": [i]}))
+    t = feed.tick()["streams"]["s.x"]["columns"]["t"]
+    assert len(t) >= 8 and t[0] == 0.0 and max(t) < 1  # the new segment only, at the display rate
+    assert feed.dropped == {"s.x": 0 if tick_between else 50}
+
+
 def test_slow_client_is_bounded_and_new_client_gets_no_backlog():
     async def go():
         feed = LiveFeed()

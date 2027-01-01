@@ -18,7 +18,7 @@ from physiosync.adapters import ADAPTERS
 from physiosync.adapters.base import SampleBatch, SourceAdapter, StopInfo, StreamSpec
 from physiosync.capture.live import LiveFeed
 from physiosync.capture.writer import Writer
-from physiosync.store.manifest import Manifest, StreamInfo, write_manifest
+from physiosync.store.manifest import Manifest, SegmentInfo, StreamInfo, write_manifest
 
 log = logging.getLogger(__name__)
 
@@ -100,7 +100,8 @@ class SessionManager:
                 specs = [s for a in adapters for s in a.streams]
                 self._specs = {s.id: s for s in specs}
                 self.writer = Writer(self.take_dir / "raw", specs)
-                self.live.reset(specs)
+                # Nothing to draw in a stream without channels (tobii.clock).
+                self.live.reset([s for s in specs if s.channels])
                 writer, live = self.writer, self.live
 
                 def sink(batch: SampleBatch) -> None:
@@ -139,15 +140,21 @@ class SessionManager:
             m.wall_monotonic_delta = (m.wall_monotonic_delta[0], wall - mono)
             for sid, info in m.streams.items():
                 info.n_samples = w.n_samples[sid]
-                if sid in w.first:
+                info.segments = [
+                    SegmentInfo(segment=seg, coverage_local=(first, last), n_samples=n)
+                    for seg, (first, last, n) in w.segments.get(sid, {}).items()
+                ]
+                if sid in w.first and len(info.segments) < 2:
                     local = (w.first[sid], w.last[sid])
                     info.coverage_local = local
                     if self._specs[sid].time_is_utc:
                         info.coverage_utc = local
                     elif info.epoch_utc is not None:
                         info.coverage_utc = (info.epoch_utc + local[0], info.epoch_utc + local[1])
-            for i in infos:
+            for aid, i in infos:
                 m.anomalies.extend(i.anomalies)
+                if i.info:
+                    m.device_info.setdefault(aid, {}).update(i.info)
                 for sid, n in i.n_samples.items():
                     if n != w.n_samples.get(sid):
                         log.error(
@@ -169,7 +176,7 @@ class SessionManager:
                 raise SessionError("no take is recording")
             await self._discard()
 
-    async def _teardown(self) -> list[StopInfo]:
+    async def _teardown(self) -> list[tuple[str, StopInfo]]:
         """Stop every adapter (one failing never leaves another running), then the writer."""
         results = await asyncio.gather(*(a.stop() for a in self._adapters), return_exceptions=True)
         infos = []
@@ -179,7 +186,7 @@ class SessionManager:
                 if self.manifest is not None:
                     self.manifest.warnings.append(f"capture.stop_failed:{a.id}")
             else:
-                infos.append(r)
+                infos.append((a.id, r))
         self.live.end()
         if self.writer is not None:
             await asyncio.to_thread(self.writer.close)

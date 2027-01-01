@@ -37,11 +37,14 @@ $PHYSIOSYNC_DATA/
       raw/                      # capture output, append-only, named by stream id
         bitalino.main.jsonl.gz
         tobii.gaze.jsonl.gz
-        tobii.imu.jsonl.gz
+        tobii.imu.jsonl.gz      # accelerometer and gyroscope
+        tobii.mag.jsonl.gz
+        tobii.clock.jsonl.gz    # time events, host time against device_ts
         scaner.telemetry.jsonl.gz
       bitalino.main.parquet     # post-stop conversion
       tobii.gaze.parquet
       tobii.imu.parquet
+      tobii.mag.parquet
       scaner.telemetry.parquet
       synced.parquet            # all streams on the reference axis
       tobii_device/             # files pulled from the glasses
@@ -125,6 +128,9 @@ participant code, so the manifest is readable without the database.
 
 `coverage_local` is the first and last value of the stream's own time column
 (`t` for BITalino, `device_ts` for Tobii), set at stop for every stream.
+A Tobii stream that restarted has several segments, each with its own zero; its
+`coverage_local` is then `null`, and `segments` lists `segment`, `coverage_local` and
+`n_samples` for each (ADR 0017).
 `coverage_utc` is the same interval in UTC: equal to `coverage_local` when that
 column is already UTC (BITalino `t`), otherwise `epoch_utc` plus it, so for Tobii
 it stays `null` until the post-stop job derives the epoch (ADR 0012). BITalino's
@@ -141,7 +147,8 @@ take. Flagged in the quality report above a threshold (Phase 3).
 
 `usable_window` is the intersection of all streams' `coverage_utc`.
 
-`device_info` is what each adapter reported when probed, keyed by adapter id.
+`device_info` is what each adapter reported when probed and at stop (e.g. the UUID of the
+recording on the glasses), keyed by adapter id.
 `anomalies` is what the adapters observed and did not correct, filled at stop
 (ADR 0016; kinds in `docs/adapters.md`). `warnings` are tags about the take itself.
 

@@ -96,6 +96,10 @@ class LiveFeed:
             newest = batch.columns[tc][-1]
             with self._lock:
                 buf = self._buf[sid]
+                if buf and newest < buf[-1].columns[tc][-1]:
+                    # The stream restarted from zero: never show two segments in one frame.
+                    self.dropped[sid] += sum(len(b.columns[tc]) for b in buf)
+                    buf.clear()
                 buf.append(batch)
                 self.received[sid] += len(batch.columns[tc])
                 while newest - buf[0].columns[tc][-1] > WINDOW_S:
@@ -157,6 +161,8 @@ class LiveFeed:
         last = self._last_kept.setdefault(spec.id, {})
         for b in batches:
             for i, t in enumerate(b.columns[spec.time_column]):
+                if last and t < max(last.values()):
+                    last.clear()  # restarted from zero; else nothing is kept until t catches up
                 present = [c for c in chans if _present(b.columns[c][i])]
                 if any(t - last.get(c, float("-inf")) >= 1 / MAX_HZ for c in present):
                     for c in present:

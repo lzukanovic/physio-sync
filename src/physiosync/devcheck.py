@@ -2,6 +2,7 @@
 
 python -m physiosync.devcheck replay --seconds 30 [--speed 1]
 python -m physiosync.devcheck bitalino --address 98:D3:C1:FD:ED:B7 --channels 1 --seconds 60
+python -m physiosync.devcheck tobii --host tg03b-080203110741.local --seconds 60
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import asyncio
 import gzip
 import json
 from itertools import pairwise
+from statistics import median
 
 from physiosync import config
 from physiosync.capture.session import SessionError, SessionManager
@@ -33,6 +35,17 @@ def report(take, manifest) -> None:
     print(take)
     for aid, info in manifest.device_info.items():
         print(f"  {aid}: {info}")
+    epochs: dict[int, float] = {}  # Tobii segment -> host time of its zero, from the time events
+    clock = raw_path(take / "raw", "tobii.clock")
+    if clock.exists():
+        with gzip.open(clock, "rt") as f:
+            events = [e for e in map(json.loads, f) if e["host_after"] is not None]
+        for seg in {e["segment"] for e in events}:
+            epochs[seg] = median(
+                (e["host_before"] + e["host_after"]) / 2 - e["device_ts"]
+                for e in events
+                if e["segment"] == seg
+            )
     for sid, info in manifest.streams.items():
         with gzip.open(raw_path(take / "raw", sid), "rt") as f:
             rows = [json.loads(line) for line in f]
@@ -52,11 +65,36 @@ def report(take, manifest) -> None:
                 f"{hz:.4f} Hz against the host clock (nominal {info.nominal_hz:g}); "
                 f"longest arrival gap {max(b - a for a, b in pairwise(arrival)):.3f} s"
             )
+        if rows and "segment" in rows[0]:
+            report_segments(rows, info, epochs)
     for w in manifest.warnings:
         print(f"  warning: {w}")
     print(f"  anomalies: {len(manifest.anomalies)}")
     for a in manifest.anomalies[:20]:
         print(f"    {a.kind} {a.stream_id}: {a.detail}")
+
+
+def report_segments(rows: list[dict], info, epochs: dict[int, float]) -> None:
+    for s in info.segments:
+        seg = [r for r in rows if r["segment"] == s.segment]
+        t = [r["device_ts"] for r in seg]
+        line = f"    segment {s.segment}: {len(t)} samples, device_ts {t[0]:.3f}..{t[-1]:.3f}"
+        if len(t) > 1:
+            steps = [b - a for a, b in pairwise(t)]
+            typical = median(steps)
+            line += f", longest step {max(steps):.3f} s, backwards {sum(d <= 0 for d in steps)}"
+            if info.channels:
+                line += f", {(len(t) - 1) / (t[-1] - t[0]):.3f} Hz"
+                line += f", gaps {sum(d > 2.5 * typical for d in steps)}"
+        if info.channels:
+            arrival = [r["local_ts"] for r in seg]
+            gap = max((b - a for a, b in pairwise(arrival)), default=0.0)
+            empty = sum(all(r[c] is None for c in info.channels) for r in seg)
+            line += f", longest arrival gap {gap:.3f} s, rows without values {empty}"
+            if s.segment in epochs:
+                late = median(a - x for a, x in zip(arrival, t)) - epochs[s.segment]
+                line += f", arrives {late:.3f} s late (median)"
+        print(line)
 
 
 def main() -> None:
@@ -68,11 +106,16 @@ def main() -> None:
     bitalino.add_argument("--address", required=True)
     bitalino.add_argument("--channels", type=int, nargs="+", required=True, metavar="1-6")
     bitalino.add_argument("--hz", type=int, default=100)
-    for s in (replay, bitalino):
+    tobii = sub.add_parser("tobii")
+    tobii.add_argument("--host", required=True, help="name or IP address of the glasses")
+    tobii.add_argument("--gaze-hz", type=int, default=100, choices=(50, 100))
+    for s in (replay, bitalino, tobii):
         s.add_argument("--seconds", type=float, default=10.0)
     a = p.parse_args()
     if a.device == "replay":
         configs = {aid: {"speed": a.speed} for aid in ("replay:bitalino", "replay:tobii")}
+    elif a.device == "tobii":
+        configs = {"tobii": {"host": a.host, "gaze_hz": a.gaze_hz}}
     else:
         configs = {"bitalino": {"address": a.address, "channels": a.channels, "hz": a.hz}}
     try:

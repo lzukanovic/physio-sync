@@ -50,6 +50,11 @@ IMU_CHANNELS = _xyz("accel_", "gyro_")
 MAG_CHANNELS = _xyz("mag_")
 TIMING = ("device_ts", "local_ts", "segment")
 
+CHECK = (
+    "Check the Ethernet cable first, then that the glasses are switched on and on the same "
+    "network as this computer."
+)
+
 # One keepalive lasts 6 s on the glasses; the stream then stops and later restarts from zero. g3pylib
 # sends one every 5 s plus the reply time, which a short network stall is enough to miss.
 KEEPALIVE_S = 2.0
@@ -126,7 +131,10 @@ class Segments:
 
 def _resolve(host: str) -> str:
     """Once, before the take: a slow .local lookup must not land in a measurement. IPv4 if any."""
-    found = socket.getaddrinfo(host, 80, type=socket.SOCK_STREAM)
+    try:
+        found = socket.getaddrinfo(host, 80, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise OSError(f"cannot find {host} ({e}). {CHECK}") from e
     found.sort(key=lambda a: a[0] != socket.AF_INET)
     return found[0][4][0]
 
@@ -148,15 +156,24 @@ def http_request(
         r = conn.getresponse()
         content = r.read()
         timing["after"] = time.time()
-        if r.status != 200:
-            raise OSError(f"{path}: HTTP {r.status} {content[:200]!r}")
-        if error := r.getheader("X-g3-action-error"):
-            raise OSError(f"{path}: refused by the glasses ({error})")
-        return content
-    except http.client.HTTPException as e:
-        raise OSError(f"{path}: {e!r}") from e
+        log.debug(
+            "%s %s %s -> %d, %d bytes: %r",
+            method,
+            path,
+            data,
+            r.status,
+            len(content),
+            content[:500],
+        )
+    except (OSError, http.client.HTTPException) as e:
+        raise OSError(f"cannot reach the glasses at {ip} ({e!r}). {CHECK}") from e
     finally:
         conn.close()
+    if r.status != 200:
+        raise OSError(f"{path}: HTTP {r.status} {content[:200]!r}")
+    if error := r.getheader("X-g3-action-error"):
+        raise OSError(f"{path}: refused by the glasses ({error})")
+    return content
 
 
 def rest(ip: str, method: str, path: str, body=None, timeout: float = 5.0, timing=None):
@@ -168,6 +185,11 @@ def _system_time(ip: str, timeout: float) -> dict:
     timing: dict = {}
     glasses = rest(ip, "GET", "system.time", timeout=timeout, timing=timing)
     return {"glasses": glasses, "host_before": timing["before"], "host_after": timing["after"]}
+
+
+def calibrate(host: str) -> bool:
+    """One calibration on the marker card. Blocking, outside a take. Holds until the next one."""
+    return rest(_resolve(host), "POST", "calibrate!run", [], timeout=30)
 
 
 class TobiiAdapter:
@@ -241,10 +263,7 @@ class TobiiAdapter:
             self._ip = await asyncio.to_thread(_resolve, self._host)
             info = await asyncio.to_thread(self._read_status)
         except OSError as e:
-            return DeviceStatus(
-                False,
-                f"{self._host}: {e}. Check that the glasses are switched on and on the same network.",
-            )
+            return DeviceStatus(False, str(e))
         problem = None
         if info["recording"] is not None:
             problem = (
@@ -325,7 +344,10 @@ class TobiiAdapter:
         log.info("tobii: recording %s on the glasses", self._recording)
 
     async def _open_live(self) -> None:
-        self._g3 = await asyncio.wait_for(connect_to_glasses.with_hostname(self._ip), CONNECT_S)
+        try:
+            self._g3 = await asyncio.wait_for(connect_to_glasses.with_hostname(self._ip), CONNECT_S)
+        except (OSError, asyncio.TimeoutError) as e:
+            raise RuntimeError(f"no live connection to {self._host} ({e!r}). {CHECK}") from e
         conn = self._g3._connection
         # g3pylib would put each signal in its own queue, which loses the order between signals
         # when a burst arrives, and segments depend on it. This also stamps local_ts on receipt.

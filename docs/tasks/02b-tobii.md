@@ -105,12 +105,14 @@ frontend, Parquet, epoch fitting, resampling.
 Write the results into `docs/adapters.md` with date and take UUID.
 
 1. 60 seconds, then 5 minutes: no unexplained gaps, device files downloaded.
-2. `devcheck both`, 30 minutes, with **exactly five** one-second taps of the PPG clip
+2. First a 90 s rehearsal of `devcheck both`, with taps and download; fix what fails.
+   Then `devcheck both`, 30 minutes, with **exactly five** one-second taps of the PPG clip
    on the frame at the start and five at the end. Main evaluation recording.
-3. Three takes of 5 minutes with both devices and five taps each: does the live delay
-   differ between takes?
-4. Withhold the keepalive for 30 s: does the stream restart as it did on 2026-12-31?
-5. Unplug the cable for 5 s, then for 60 s: what the take, the SD recording and
+3. Two takes of 5 minutes with both devices and five taps each, to measure tap accuracy
+   with both the ~1 s and the ~0.1 s live delay, if both turn up. That the delay differs
+   between takes is already shown (`docs/adapters.md`).
+4. Withhold the keepalive: done with a probe on 2027-01-01, the stream restarts.
+5. Unplug the cable for 5 s, 15 s and 60 s (15 s should cause a restart): what the take, the SD recording and
    `stop()` do.
 6. Switch the glasses off mid-take: `stop()` still finalises the take.
 7. One 2-minute take with g3pylib's debug log saved to a file, as the basis for a fake

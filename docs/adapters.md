@@ -184,6 +184,7 @@ the time events.
 | | | 1 | 0.113 s | 26.629 s |
 | 2027-01-01 | take `b5afeb13` | 0 | 1.024 s | 0 s |
 | 2027-01-01 | take `706c5b51` | 0 | 0.079 s | 1.063 s |
+| 2027-01-01 | take `497e7774` (12 s) | 0 | 1.039 s | 0 s |
 
 - Neither value may be assumed: both differ between takes without any restart.
 - So far the delay is about 1 s when both share a zero and about 0.1 s when they do
